@@ -18,6 +18,12 @@ minimumReleaseAge: 0
 # compression 1.8.2 or later.
 overrides:
   compression@1.8.1: 1.8.2
+  # cross-spawn regular-expression denial of service (GHSA-ghv9-86vm-4v8m,
+  # critical), fixed in 7.1.0. Development tooling only.
+  "cross-spawn@>=7.0.0 <7.1.0": ^7.1.0
+  # ws memory exhaustion (GHSA-37g9-w4hg-h9qr, high), fixed in 8.23.0. Reached
+  # through pa11y-ci; development tooling only.
+  "ws@>=8.0.0 <8.23.0": ^8.23.0
 
 # Advisories judged and accepted, each with its reason. This is the only place
 # pnpm reads them from: a `pnpm` field in package.json is ignored with a
