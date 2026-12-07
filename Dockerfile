@@ -76,7 +76,7 @@ RUN --mount=type=cache,target=/go/pkg/mod \
 	-targets "${TARGETOS}/${TARGETARCH}" /out/libgen-mcp
 
 # --- Runtime stage ---
-FROM alpine:3.24@sha256:294b683cb724975bec92580e1e685676bd4b50bda910ddb8c51d4cabeaec77e6
+FROM alpine:3.25@sha256:69447917796609cfd4bc55d0e4989e311549510ca3c5ee4eb768e25dce5f78bc
 
 # The licences' directory is made here, 0755, because a COPY --chmod that has to
 # create its destination's parent gives the directory the file's mode, and a
