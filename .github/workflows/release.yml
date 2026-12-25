@@ -472,8 +472,9 @@ jobs:
       # the release binaries under their published names, fetched and checked
       # against the signed checksums.txt above. This job's id-token: write
       # permission lets npm mint the OIDC token; npm >= 11.5.1 performs the
-      # exchange, so setup-node's Node 22 is upgraded first. Provenance is
-      # attached automatically under trusted publishing (no --provenance flag),
+      # exchange, so the publish step installs a pinned npm over the one Node 26
+      # bundles rather than trusting whichever that is. Provenance is attached
+      # automatically under trusted publishing (no --provenance flag),
       # and publish-npm.sh skips any version already on the registry, so
       # re-running this job is safe.
       #
@@ -485,7 +486,7 @@ jobs:
       # blank there.
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         with:
-          node-version: "22"
+          node-version: "26"
           registry-url: https://registry.npmjs.org
 
       # Validate the assembled packages before anything is published. A
@@ -502,9 +503,9 @@ jobs:
           set -euo pipefail
           # Pinned, not @latest: this CLI runs `npm publish` under the job's
           # id-token: write, so a surprising or compromised `latest` could push
-          # altered packages. 11.5.1 is the floor npm trusted publishing
-          # requires; bump it deliberately.
-          npm install -g npm@11.5.1
+          # altered packages. Trusted publishing needs npm 11.5.1 or later; bump
+          # it deliberately.
+          npm install -g npm@12.2.3
           # --no-assemble: publish the tree the step above validated, rather
           # than rebuilding it and shipping bytes nothing looked at.
           bash scripts/publish-npm.sh dist "${RELEASE_TAG#v}" --no-assemble
@@ -634,7 +635,7 @@ jobs:
       # pins by digest. Bump the two together.
       - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
         with:
-          dotnet-version: "10.0.400"
+          dotnet-version: "10.0.405"
 
       - name: Build and validate the NuGet packages
         env:

@@ -259,8 +259,9 @@ the registry does not have yet.
 Authentication is npm's **OIDC trusted publisher**: no stored token, no
 `NODE_AUTH_TOKEN`, and no `--provenance` flag (trusted publishing attaches
 provenance itself). The workflow already grants `id-token: write` at the top
-level, and the publish step installs `npm@11.5.1` first because that is the floor
-version that performs the OIDC exchange. The trusted publisher configured on
+level, and the publish step installs a pinned `npm` first: 11.5.1 is the floor
+version that performs the OIDC exchange, and the pin (`npm@12.2.3` today) is
+bumped deliberately rather than left at `latest`. The trusted publisher configured on
 npmjs.com for each of the seven packages names the GitHub account `jmrplens`,
 repository `libgen-mcp`, workflow `release.yml`, and a **blank** environment —
 the release job declares no `environment:`.

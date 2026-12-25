@@ -677,7 +677,7 @@ sync-npm-version: ## Stamp VERSION into npm/libgen-mcp/package.json and its six 
 	@command -v node >/dev/null || { echo "ERROR: Node.js is required"; exit 1; }
 	node scripts/build-npm.mjs --sync-only --version "$(VERSION)"
 
-# Runs in a clean node:22 container so the check never installs anything on the
+# Runs in a clean node:26 container so the check never installs anything on the
 # host: structural checks on all seven packages, plus a real install and MCP
 # handshake for the container's native platform (linux-x64).
 validate-npm: ## Build and validate the npm packages in Docker (NPM_BINARIES=<dir>)
@@ -687,7 +687,7 @@ validate-npm: ## Build and validate the npm packages in Docker (NPM_BINARIES=<di
 	@# npm/libgen-mcp/package.json through the bind mount, so running as root would
 	@# leave a tracked manifest root-owned on the host. HOME must move with the uid
 	@# or npm has nowhere to put its cache.
-	docker run --rm --user "$$(id -u):$$(id -g)" -e HOME=/tmp -v "$(CURDIR):/work" -v "$(abspath $(NPM_BINARIES)):/binaries:ro" -w /work node:22 sh -euc 'node scripts/build-npm.mjs --binaries /binaries --version $(VERSION) && node scripts/validate-npm.mjs --packages npm/packages --main npm/libgen-mcp --version $(VERSION)'
+	docker run --rm --user "$$(id -u):$$(id -g)" -e HOME=/tmp -v "$(CURDIR):/work" -v "$(abspath $(NPM_BINARIES)):/binaries:ro" -w /work node:26 sh -euc 'node scripts/build-npm.mjs --binaries /binaries --version $(VERSION) && node scripts/validate-npm.mjs --packages npm/packages --main npm/libgen-mcp --version $(VERSION)'
 
 # Same validation without Docker, for the ephemeral CI runner — already
 # disposable, and the release job has no Docker-in-Docker to spare.
@@ -723,7 +723,7 @@ gen-pypi: ## Assemble the PyPI wheelhouse from release binaries (PYPI_BINARIES=<
 	@test -n "$(PYPI_BINARIES)" || { echo "ERROR: set PYPI_BINARIES=<dir of release binaries>"; exit 1; }
 	python3 scripts/build_pypi.py --binaries "$(PYPI_BINARIES)" --version "$(VERSION)"
 
-validate-pypi: ## Build and validate the wheels in a clean python:3.14-slim container (PYPI_BINARIES=<dir>)
+validate-pypi: ## Build and validate the wheels in a clean python:3.15-slim container (PYPI_BINARIES=<dir>)
 	@command -v docker >/dev/null || { echo "ERROR: Docker is required for isolated validation (or use validate-pypi-local)"; exit 1; }
 	@test -n "$(PYPI_BINARIES)" || { echo "ERROR: set PYPI_BINARIES=<dir of release binaries>"; exit 1; }
 	@# --user with a writable HOME, as validate-npm does: the container writes
@@ -731,7 +731,7 @@ validate-pypi: ## Build and validate the wheels in a clean python:3.14-slim cont
 	@# root-owned on the host.
 	docker run --rm --user "$$(id -u):$$(id -g)" -e HOME=/tmp \
 		-v "$(CURDIR):/work" -v "$(abspath $(PYPI_BINARIES)):/binaries:ro" \
-		-w /work python:3.14-slim sh -euc ' \
+		-w /work python:3.15-slim sh -euc ' \
 			python3 scripts/build_pypi.py --binaries /binaries --version $(VERSION) && \
 			python3 scripts/validate_pypi.py --wheels pypi/dist --version $(VERSION)'
 
@@ -767,7 +767,7 @@ NUGET_BINARIES ?=
 
 # Pinned by digest because dnx's behaviour is an SDK property, not a package
 # property: bump it deliberately, and re-run the validator when you do.
-NUGET_SDK_IMAGE = mcr.microsoft.com/dotnet/sdk:10.0@sha256:e1ffd2a92ae84c1291bc1b6887501f8af98e6331e7af6d4c8d37168c5e87a64c
+NUGET_SDK_IMAGE = mcr.microsoft.com/dotnet/sdk:10.0@sha256:20ea3ff66cb468380b277c332b64cf816a385e44179a11f43fbd9385de4b0f60
 
 gen-nuget: ## Assemble the NuGet packages from release binaries (NUGET_BINARIES=<dir>)
 	@command -v python3 >/dev/null || { echo "ERROR: Python 3 is required"; exit 1; }
@@ -814,7 +814,7 @@ publish-nuget: ## Assemble, validate and push the NuGet packages out of band (NU
 #
 # Bump it deliberately: read the changelog, run the target, and check the
 # published listing with a cache-buster afterwards.
-LOBEHUB_CLI_VERSION ?= 0.0.41
+LOBEHUB_CLI_VERSION ?= 0.4.4
 
 ## publish-lobehub: publish the current version to the LobeHub Marketplace.
 ## Reads lhm.plugin.json (version kept in sync by scripts/update-server-json-sha.sh
