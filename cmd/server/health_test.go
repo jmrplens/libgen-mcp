@@ -1,8 +1,11 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -29,6 +32,34 @@ func probeHealth(t *testing.T, digest string, draining *atomic.Bool) (*httptest.
 		t.Fatalf("the health body is not JSON: %v (%q)", err, rec.Body.String())
 	}
 	return rec, body
+}
+
+// goneProber is the ResponseWriter of a prober that hung up before the body.
+type goneProber struct{ header http.Header }
+
+func (g goneProber) Header() http.Header       { return g.header }
+func (g goneProber) WriteHeader(int)           {}
+func (g goneProber) Write([]byte) (int, error) { return 0, errors.New("the prober hung up") }
+
+// TestHealthNamesAWriteThatFailedAtDebug holds the level as well as the line: a
+// balancer that closes as soon as it has the status would otherwise write one
+// line per probe into a log an operator reads at INFO.
+func TestHealthNamesAWriteThatFailedAtDebug(t *testing.T) {
+	var buf bytes.Buffer
+	previous := slog.Default()
+	slog.SetDefault(slog.New(slog.NewJSONHandler(&buf, &slog.HandlerOptions{Level: slog.LevelDebug})))
+	t.Cleanup(func() { slog.SetDefault(previous) })
+
+	healthHandler("abc123", nil).ServeHTTP(goneProber{header: http.Header{}},
+		httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/health", nil))
+
+	var line map[string]any
+	if err := json.Unmarshal(buf.Bytes(), &line); err != nil {
+		t.Fatalf("want one JSON record of the failed write, got %q: %v", buf.String(), err)
+	}
+	if line["level"] != "DEBUG" || line["msg"] != "failed to write the health response" || line["error"] != "the prober hung up" {
+		t.Errorf("the failed write was recorded as %v", line)
+	}
 }
 
 // TestHealthFlipsToDrainingWithItsStatus covers the pair a balancer reads: the
