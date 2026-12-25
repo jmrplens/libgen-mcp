@@ -4,29 +4,37 @@ packages:
 # Allow native/build scripts for these dependencies (pnpm blocks them by default).
 # puppeteer's build fetches the Chromium that pa11y-ci uses for accessibility checks.
 allowBuilds:
-  esbuild: true
   puppeteer: true
   sharp: true
 
-# Disable pnpm 11's supply-chain release-age gate so deps resolve to published versions.
+# Disable pnpm's supply-chain release-age gate, on by default since pnpm 11, so
+# deps resolve to published versions.
 minimumReleaseAge: 0
 
-# serve 14.2.6, its latest release, pins compression to exactly 1.8.1, which
-# GHSA-vc2v-76pw-4v95 rates high (memory leak when a client closes the response
-# early). 1.8.2 is the fixed release, a patch on the same minor whose only
-# dependency change is adding destroy 1.2.0. Drop it once serve releases with
-# compression 1.8.2 or later.
+# Both entries exist because of cheerio 1.2.0, its latest release, which
+# pa11y-ci pins to that minor and which still asks for the vulnerable majors.
+# cheerio's main branch already declares domutils ^4.1.2 and parse5 ^8.1.1:
+# drop its share of both once pa11y-ci takes a cheerio released with them.
 overrides:
-  compression@1.8.1: 1.8.2
-  # cross-spawn regular-expression denial of service (GHSA-ghv9-86vm-4v8m,
-  # critical), fixed in 7.1.0. Development tooling only.
-  "cross-spawn@>=7.0.0 <7.1.0": ^7.1.0
-  # ws memory exhaustion (GHSA-37g9-w4hg-h9qr, high), fixed in 8.23.0. Reached
-  # through pa11y-ci; development tooling only.
-  "ws@>=8.0.0 <8.23.0": ^8.23.0
+  # Uncontrolled CPU use in removeSubsets() and in getFeed()
+  # (GHSA-42h4-gpjh-8xhf and GHSA-67qx-9g9r-35qr, high), fixed in 4.1.0 with no
+  # 3.x release. svgo 4.1.0, which astro installs, reaches it through
+  # css-select 6 as well, so this one also waits for an svgo on css-select 7.
+  # Exact, because the patch below names the version it applies to.
+  "domutils@<4.1.0": 4.1.2
+  # Denial of service through low-surrogate pairing (GHSA-wp8c-jm64-5g84, high),
+  # fixed in 8.1.1 with no 7.x release.
+  "parse5@>=7.0.0 <8.1.1": ^8.1.1
+
+# domutils 4 stopped re-exporting isTag, and the css-select 5 and cheerio-select
+# 2.1.0 under cheerio 1.2.0 still read it from there: without this one line every
+# cheerio selector throws "adapter.isTag is not a function", which is how
+# pa11y-ci --sitemap reads a sitemap. It goes with the domutils override above.
+patchedDependencies:
+  domutils@4.1.2: patches/domutils@4.1.2.patch
 
 # Advisories judged and accepted, each with its reason. This is the only place
 # pnpm reads them from: a `pnpm` field in package.json is ignored with a
 # warning, so an exception written there looks applied and is not.
-auditConfig:
-  ignoreGhsas: []
+audit:
+  ignore: []

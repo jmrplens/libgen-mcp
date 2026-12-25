@@ -389,6 +389,13 @@ const jsonLd = JSON.stringify({
 export default defineConfig({
 	site: siteUrl,
 	base: "/libgen-mcp",
+	// Starlight forced this strategy up to 0.42 and follows Astro's default,
+	// `attribute`, since 0.43. The stylesheets in src/styles were written against
+	// it: `:where()` adds nothing to a selector, where `[data-astro-cid-…]` adds a
+	// class's weight to every rule Starlight leaves outside its cascade layers,
+	// and one of those then outranked splash-menu.css and pushed the landings
+	// 150px off centre.
+	scopedStyleStrategy: "where",
 	// Pages that moved. GitHub Pages cannot answer with a 301, so each old URL is
 	// built as a page that refreshes to the new one. A source is relative to
 	// `base` and a destination is not: Astro writes it into the page verbatim,
