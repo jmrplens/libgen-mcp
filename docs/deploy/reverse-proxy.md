@@ -398,7 +398,7 @@ The server sees Traefik's address on the shared network, so that address has to 
 ```yaml
 services:
   traefik:
-    image: traefik:v3.6
+    image: traefik:v3.8
     command:
       - --providers.docker=true
       - --providers.docker.exposedByDefault=false
