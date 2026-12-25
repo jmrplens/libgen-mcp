@@ -20,7 +20,7 @@
         audit-test-goroutines check-test-goroutines check-test-file-names \
         audit-test-subtests fix-test-subtests check-test-subtests \
         validate-http-stateless \
-        install-tools release-check check-manifests check-stamper \
+        install-tools install-golangci-lint install-govulncheck release-check check-manifests check-stamper \
         check-server-json-packages check-supply-chain check-verify-published check-mcpb check-npm-launcher \
         check-homebrew-tap elf-standalone check-elf-standalone \
         check-pr-description audit-site-deps check-ci-scripts \
@@ -47,6 +47,11 @@ GO_ANALYSIS_PKGS := ./...
 # file, which is how a whole harness can go unanalyzed — so a new tag belongs
 # here in the same change that introduces it.
 GO_ANALYSIS_TAGS := e2e,eval,httpe2e,stdioe2e,collectore2e
+# The linter's version, for CI's golangci-lint job and install-tools alike.
+# Pinned because a new release brings new checks: at @latest one turned the job
+# red on every open pull request with no commit here to explain it. Dependabot
+# does not see this line, so it moves when somebody moves it.
+GOLANGCI_LINT_VERSION := v2.16.0
 COVERAGE_MIN     := 90
 # Everything this module builds is measured. The rest of cmd/ used to be out,
 # on the premise that build tooling is gated by its own check-* targets rather
@@ -544,10 +549,17 @@ validate-http-stateless: ## Smoke-validate the stateless streamable HTTP transpo
 	./scripts/validate-http-stateless.sh $(MODE) $(PORT)
 
 # ─── Tools / Release ────────────────────────────────────────────────────────
-install-tools: ## Install golangci-lint, govulncheck and goreleaser
-	@echo "Installing static analysis tools..."
-	go install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@latest
-	go install golang.org/x/vuln/cmd/govulncheck@latest
+install-golangci-lint: ## Install golangci-lint at the version this Makefile pins
+	go install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@$(GOLANGCI_LINT_VERSION)
+
+# Built from the nested module, whose go.mod already pins golang.org/x/vuln for
+# the binary gate and which Dependabot updates, so the two never disagree on the
+# scanner. Only the scanner is pinned: the database it reads is always today's.
+install-govulncheck: ## Install govulncheck at the version cmd/audit_binary_vulns/go.mod pins
+	go -C $(VULNGATE_DIR) install golang.org/x/vuln/cmd/govulncheck
+
+install-tools: install-golangci-lint install-govulncheck ## Install golangci-lint, govulncheck and goreleaser
+	@echo "Installing the release tools..."
 	go install github.com/goreleaser/goreleaser/v2@latest
 	@echo "All tools installed."
 
