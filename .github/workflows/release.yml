@@ -30,7 +30,7 @@ on:
 permissions: {}
 
 env:
-  GO_VERSION: "1.27.4"
+  GO_VERSION: "1.27.5"
   # The switch every step reads. Its companion, RELEASE_TAG, is the version
   # whichever way the run started, so a step stamps, tags or compares against
   # one name; that one is a job-level variable fed from preflight's output
@@ -49,15 +49,14 @@ env:
   # client verifies. Bump it deliberately, and with the verification recipe in
   # the docs.
   # ci.yml pins the same GoReleaser for its snapshot build; move them together.
-  GORELEASER_VERSION: "v2.18.2"
-  COSIGN_VERSION: "v3.1.3"
+  GORELEASER_VERSION: "v2.20.7"
+  COSIGN_VERSION: "v3.1.7"
   # syft and oras are fetched by hand in the jobs that hold a signing identity,
   # so they are pinned here and their SHA256 beside each install. Dependabot
-  # does not see a curl, so these move when somebody moves them, deliberately
-  # a release old rather than the newest, which is the same window the
-  # `cooldown: 3` on every Dependabot ecosystem buys.
-  SYFT_VERSION: "v1.52.0"
-  ORAS_VERSION: "1.3.4"
+  # does not see a curl, so these move only when somebody moves them, and the
+  # SHA256 has to move in the same change.
+  SYFT_VERSION: "v1.58.0"
+  ORAS_VERSION: "1.5.0"
 
 jobs:
   # The one check that runs before anything else spends a runner, and the answer
@@ -215,29 +214,27 @@ jobs:
       #
       # The bytes are pinned by SHA256, and cosign additionally proves they came
       # from anchore's own release workflow. That certificate identity ends in
-      # refs/heads/main because syft releases from main rather than from a tag,
-      # and the certificate asset is base64-wrapped.
+      # refs/heads/main because syft releases from main rather than from a tag.
+      # The signature is a Sigstore bundle, the one form syft publishes since it
+      # stopped shipping a separate certificate and signature.
       - name: Install syft
         env:
-          SYFT_SHA256: "caeedb81fb0491615f1ebd1761e4145d41ee86dd2cc7bf80669f9f5ad9d6133d"
+          SYFT_SHA256: "8bf6b1b9f1cd0b9eaca595f8f4b45f5d2815850a5b0f78d31fac0023772d24e8"
         run: |
           set -euo pipefail
           # In the runner's temp directory, not the checkout: GoReleaser
-          # refuses a dirty tree on a tag, and the tarball and its four
-          # signature files would be exactly that if a step here failed
-          # between the download and the cleanup.
+          # refuses a dirty tree on a tag, and the tarball, its checksums and
+          # their signature bundle would be exactly that if a step here
+          # failed between the download and the cleanup.
           cd "${RUNNER_TEMP}"
           TARBALL="syft_${SYFT_VERSION#v}_linux_amd64.tar.gz"
           BASE="https://github.com/anchore/syft/releases/download/${SYFT_VERSION}"
           curl -fsSL --proto '=https' --tlsv1.2 --retry 5 --retry-all-errors -o "${TARBALL}" "${BASE}/${TARBALL}"
           echo "${SYFT_SHA256}  ${TARBALL}" | sha256sum -c -
           curl -fsSL --proto '=https' --tlsv1.2 --retry 5 --retry-all-errors -o syft-checksums.txt "${BASE}/syft_${SYFT_VERSION#v}_checksums.txt"
-          curl -fsSL --proto '=https' --tlsv1.2 --retry 5 --retry-all-errors -o syft-checksums.pem "${BASE}/syft_${SYFT_VERSION#v}_checksums.txt.pem"
-          curl -fsSL --proto '=https' --tlsv1.2 --retry 5 --retry-all-errors -o syft-checksums.sig "${BASE}/syft_${SYFT_VERSION#v}_checksums.txt.sig"
-          base64 -d syft-checksums.pem > syft-checksums.decoded.pem
+          curl -fsSL --proto '=https' --tlsv1.2 --retry 5 --retry-all-errors -o syft-checksums.sigstore.json "${BASE}/syft_${SYFT_VERSION#v}_checksums.txt.sigstore.json"
           cosign verify-blob \
-            --certificate syft-checksums.decoded.pem \
-            --signature syft-checksums.sig \
+            --bundle syft-checksums.sigstore.json \
             --certificate-identity "https://github.com/anchore/syft/.github/workflows/release.yaml@refs/heads/main" \
             --certificate-oidc-issuer "https://token.actions.githubusercontent.com" \
             syft-checksums.txt
@@ -247,7 +244,7 @@ jobs:
           grep " ${TARBALL}\$" syft-checksums.txt | sha256sum -c -
           tar xzf "${TARBALL}" syft
           install -m 0755 syft /usr/local/bin/syft
-          rm -f "${TARBALL}" syft-checksums.txt syft-checksums.pem syft-checksums.decoded.pem syft-checksums.sig syft
+          rm -f "${TARBALL}" syft-checksums.txt syft-checksums.sigstore.json syft
           syft --version
       - uses: goreleaser/goreleaser-action@a4f02ab5355a589de60d917a659ce617ed19b3de # v7
         with:
@@ -887,8 +884,8 @@ jobs:
       - name: Publish to MCP Registry
         if: ${{ env.REHEARSAL != 'true' && github.event.repository.private == false }}
         env:
-          MCP_PUBLISHER_VERSION: "v1.8.1"
-          MCP_PUBLISHER_SHA256: "a06c9096dcb9727c13555b6be26c7effa707b01f06a4c561ba7a3635443cf2cc"
+          MCP_PUBLISHER_VERSION: "v1.8.42"
+          MCP_PUBLISHER_SHA256: "f4d61a0bff64fb829bb9be5baaa09e9d1fa3f63ada3f25d2017ce3a4109ba694"
         run: |
           set -euo pipefail
           TARBALL="mcp-publisher_linux_amd64.tar.gz"
@@ -1305,25 +1302,22 @@ jobs:
       # fail for the first time on a release, after the image was pushed.
       - name: Install syft
         env:
-          SYFT_SHA256: "caeedb81fb0491615f1ebd1761e4145d41ee86dd2cc7bf80669f9f5ad9d6133d"
+          SYFT_SHA256: "8bf6b1b9f1cd0b9eaca595f8f4b45f5d2815850a5b0f78d31fac0023772d24e8"
         run: |
           set -euo pipefail
           # In the runner's temp directory, not the checkout: GoReleaser
-          # refuses a dirty tree on a tag, and the tarball and its four
-          # signature files would be exactly that if a step here failed
-          # between the download and the cleanup.
+          # refuses a dirty tree on a tag, and the tarball, its checksums and
+          # their signature bundle would be exactly that if a step here
+          # failed between the download and the cleanup.
           cd "${RUNNER_TEMP}"
           TARBALL="syft_${SYFT_VERSION#v}_linux_amd64.tar.gz"
           BASE="https://github.com/anchore/syft/releases/download/${SYFT_VERSION}"
           curl -fsSL --proto '=https' --tlsv1.2 --retry 5 --retry-all-errors -o "${TARBALL}" "${BASE}/${TARBALL}"
           echo "${SYFT_SHA256}  ${TARBALL}" | sha256sum -c -
           curl -fsSL --proto '=https' --tlsv1.2 --retry 5 --retry-all-errors -o syft-checksums.txt "${BASE}/syft_${SYFT_VERSION#v}_checksums.txt"
-          curl -fsSL --proto '=https' --tlsv1.2 --retry 5 --retry-all-errors -o syft-checksums.pem "${BASE}/syft_${SYFT_VERSION#v}_checksums.txt.pem"
-          curl -fsSL --proto '=https' --tlsv1.2 --retry 5 --retry-all-errors -o syft-checksums.sig "${BASE}/syft_${SYFT_VERSION#v}_checksums.txt.sig"
-          base64 -d syft-checksums.pem > syft-checksums.decoded.pem
+          curl -fsSL --proto '=https' --tlsv1.2 --retry 5 --retry-all-errors -o syft-checksums.sigstore.json "${BASE}/syft_${SYFT_VERSION#v}_checksums.txt.sigstore.json"
           cosign verify-blob \
-            --certificate syft-checksums.decoded.pem \
-            --signature syft-checksums.sig \
+            --bundle syft-checksums.sigstore.json \
             --certificate-identity "https://github.com/anchore/syft/.github/workflows/release.yaml@refs/heads/main" \
             --certificate-oidc-issuer "https://token.actions.githubusercontent.com" \
             syft-checksums.txt
@@ -1333,7 +1327,7 @@ jobs:
           grep " ${TARBALL}\$" syft-checksums.txt | sha256sum -c -
           tar xzf "${TARBALL}" syft
           install -m 0755 syft /usr/local/bin/syft
-          rm -f "${TARBALL}" syft-checksums.txt syft-checksums.pem syft-checksums.decoded.pem syft-checksums.sig syft
+          rm -f "${TARBALL}" syft-checksums.txt syft-checksums.sigstore.json syft
           syft --version
 
       # Scanned from ghcr.io alone: both registries hold the byte-identical
@@ -1818,7 +1812,7 @@ jobs:
       # tag does.
       - name: Install oras
         env:
-          ORAS_SHA256: "f27adb935022d94df8dc77719c322dda592c78a0d57a6f7dcdd8d900b248c454"
+          ORAS_SHA256: "a3f9600ede822fa0eacc1160cb27243c1253f62cf2ddada7bebe203c551e6bb6"
         run: |
           set -euo pipefail
           cd "${RUNNER_TEMP}" # same reason as syft's install: never in the checkout

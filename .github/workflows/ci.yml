@@ -41,11 +41,11 @@ permissions:
   contents: read
 
 env:
-  GO_VERSION: "1.27.4"
+  GO_VERSION: "1.27.5"
   COVERAGE_MIN: "90"
   # The same exact version release.yml pins, for the Release binaries job's
   # snapshot build. Move the two together.
-  GORELEASER_VERSION: "v2.18.2"
+  GORELEASER_VERSION: "v2.20.7"
 
   # Whether this run checks that the committed generated artifacts (llms.txt,
   # llms-full.txt, lhm.plugin.json, tool-schema.json, the evaluator pages and the
