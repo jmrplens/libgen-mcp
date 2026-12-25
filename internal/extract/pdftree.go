@@ -3,27 +3,31 @@ package extract
 import "github.com/ledongthuc/pdf"
 
 // A PDF page tree is a tree only by convention: nothing in the file format
-// stops a /Pages node from listing an ancestor — or itself — in its /Kids, and
-// ledongthuc/pdf's Reader.Page walks that structure with no cycle check at all.
-// Its descent loop then never terminates. A 224-byte file is enough: pdf.Open
-// succeeds, NumPage answers 1, and Page(1) never returns, spinning in a hot
-// loop that allocates roughly a gigabyte a second, so one such file pins a core
-// and drags the whole process's garbage collector down with it.
+// stops a /Pages node from listing an ancestor — or itself — in its /Kids. Up to
+// v0.0.0-20260907135840, ledongthuc/pdf's Reader.Page walked that structure with
+// no cycle check at all, and its descent loop never ended: on a 224-byte file
+// pdf.Open succeeded, NumPage answered 1, and Page(1) never returned, spinning
+// in a hot loop that allocated roughly a gigabyte a second and that no caller
+// could stop, only abandon. This check was written against that. The reader now
+// gives up 1024 levels down and returns an empty page.
 //
-// Nothing outside the library can stop that loop once it starts. It makes no
-// system call, consults no context and never returns, so a caller can only
-// abandon the goroutine running it — permanently. The only way not to pay the
-// cost is not to make the call, so every entry point that is about to hand a
-// file to Reader.Page walks the page tree itself first, within the bounds
-// below, and refuses the file when the walk does not finish inside them.
+// The check stays, because an empty page is the wrong answer to give a caller.
+// Every read mode skips one, so a cyclic file would come back as having no text
+// layer, which is what a scanned document is told, instead of as malformed. The
+// reader would also pay those 1024 levels again for every page the file claims
+// to have, a number the file itself chooses. So every entry point that is about
+// to hand a file to Reader.Page walks the page tree itself first, once, within
+// the bounds below, and refuses the file when the walk does not finish inside
+// them.
 
 // Bounds on the pre-flight page-tree walk.
 //
-// maxPageTreeDepth is the one that decides the question: Reader.Page loops
-// forever exactly when its descent never ends, so capping descent depth is a
-// direct test for the pathology rather than a proxy for it. 64 is far past any
-// real document — a balanced tree that deep addresses 2^64 pages, and producers
-// in practice emit a flat tree (depth 1) or a shallow one.
+// maxPageTreeDepth is the one that decides the question: a cycle is a descent
+// that never ends, so capping descent depth is a direct test for the pathology
+// rather than a proxy for it. 64 is far past any real document — a balanced tree
+// that deep addresses 2^64 pages, and producers in practice emit a flat tree
+// (depth 1) or a shallow one — and well inside the 1024 levels at which
+// Reader.Page itself gives up.
 //
 // maxPageTreeKids bounds the total work instead, so a file that is merely
 // enormous, or whose nodes are cross-linked into a cycle-free graph that fans

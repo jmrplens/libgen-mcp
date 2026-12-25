@@ -18,7 +18,7 @@
 // packages nothing here links, and google.golang.org/grpc v1.84.0, against
 // which GO-2026-6443 is filed for a server-side transport the binaries linked
 // and never reached. Nothing asked the scanners' question before a release, so
-// nothing said so. The first was declared not-linked until x/crypto v0.58.1
+// nothing said so. The first was declared not-linked until x/crypto v0.59.0
 // removed the packages, and the second was fixed by taking v1.83.2 until a
 // fixed release past v1.84.0 existed; going back to either fails here.
 //

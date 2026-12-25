@@ -700,9 +700,9 @@ and hand the raw file to the user. This covers, among others:
 - **Malformed or encrypted PDFs**, and PDFs opened past their last page.
 - **PDFs with a malformed page tree** — `"cannot read PDF (malformed page tree: cyclic or
   nested beyond any legitimate depth)"`. A `/Pages` node that lists itself (or an ancestor) in
-  its `/Kids` sends the page reader into a descent that never ends, so `read` walks the page
-  tree itself first, bounded in depth and total inspections, and declines the file rather than
-  handing it over. The pages may well be full of text; nothing can reach them.
+  its `/Kids` is a descent with no end, so `read` walks the page tree itself first, bounded in
+  depth and total inspections, and declines the file rather than reporting it as one with no
+  text. The pages may well be full of text; nothing can reach them.
 - **A read that ran out of time** — `"cannot read the file: the reader did not finish within
   the time limit (the document is damaged or pathologically structured)"`. Every extraction
   runs under a 90-second budget, deliberately generous so that a large scanned PDF having its

@@ -54,7 +54,7 @@ something unrelated or nothing.
   broke a MUST. Revision 2026-07-28 requires `resultType` on every result, and
   its rule that a client reads an absent field as `complete` covers only a
   server implementing an earlier revision.
-- **Workaround**: retired with the bump to v1.9.1. Up to 2.1.0
+- **Workaround**: retired with the bump to v1.9.1. From 2.1.0 to 2.2.1,
   `toolutil.RefusalResult` was handed the request it was refusing and, when
   that request named 2026-07-28 or later in its `_meta`, built the refusal with
   `resultType: "complete"`. The SDK keeps the field unexported, so the refusal

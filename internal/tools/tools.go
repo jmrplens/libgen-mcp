@@ -1165,18 +1165,19 @@ func (e *downloadFailureError) Unwrap() error { return e.cause }
 // fourth try. Three calls and 3.8 seconds spent rediscovering what the result
 // should have said.
 //
-// It is returned as a Go ERROR rather than an IsError result with structured output
-// beside it, because the two channels would contradict each other. DownloadOutput's
-// schema makes path, size_bytes, mirror, verified and resumed required, so a failure
-// carrying a zero DownloadOutput asserts path="" and verified=false as results of a
-// download that never ran — and path is exactly the field a model reads to find the
-// file. The SDK does not exempt an IsError result from marshaling and validating
-// that output either (mcp/server.go does not consult res.IsError before doing so),
-// so any future constraint on those fields would turn this failure into a JSON-RPC
-// protocol error and destroy the message. On the error path the SDK calls SetError
-// instead: IsError is still set, the document is the only content block, and no
+// It is returned as a Go ERROR rather than an IsError result with a DownloadOutput
+// beside it, because there is no output to return. DownloadOutput's schema makes
+// path, size_bytes, mirror, verified and resumed required, so a zero one asserts
+// path="" and verified=false as results of a download that never ran — and path is
+// exactly the field a model reads to find the file. On the error path the SDK calls
+// SetError: IsError is set, the document is the only content block, and no
 // structuredContent is sent — which is also the spec's own example of a tool
-// execution error.
+// execution error. Since go-sdk 1.9 an IsError result reaches the client the same
+// way, its output dropped unread; up to 1.8.0 that output was marshaled, validated
+// and sent like a successful one, so the zero value went out beside the failure and
+// any constraint on its fields would have replaced the message with a JSON-RPC
+// protocol error. The error states the outcome in the signature instead of leaning
+// on the SDK to discard a value the handler should not have built.
 //
 // The three-value signature is kept so the call sites read like every other return.
 func downloadFailure(item libgen.Item, err error, policy config.ExtraSourcesMode) (*mcp.CallToolResult, DownloadOutput, error) {

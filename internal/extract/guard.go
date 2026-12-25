@@ -8,11 +8,12 @@ import (
 	"time"
 )
 
-// The page-tree check in pdftree.go closes the one non-terminating input this
-// package has actually been shown. It cannot close the ones it has not: every
-// read here runs third-party parsing code over bytes a stranger produced, and a
-// loop inside a library call is invisible to a context — the call makes no
-// system call to interrupt and never reaches a cancellation check.
+// The page-tree check in pdftree.go was written for the one non-terminating input
+// this package has actually been shown, which the PDF reader has since learned to
+// stop at by itself. Neither can close the ones nobody has shown yet: every read
+// here runs third-party parsing code over bytes a stranger produced, and a loop
+// inside a library call is invisible to a context — the call makes no system call
+// to interrupt and never reaches a cancellation check.
 //
 // So each public entry point runs its work on its own goroutine behind a time
 // budget and answers the caller when the budget runs out. That is a real trade,

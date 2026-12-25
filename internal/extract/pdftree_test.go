@@ -13,12 +13,13 @@ import (
 )
 
 // cyclicPageTreePDF returns the bytes of the smallest file that made
-// ledongthuc/pdf's Reader.Page never return: a /Pages node that lists itself in
-// its own /Kids. Everything else about it is valid — the cross-reference table
-// is correct, pdf.Open succeeds and NumPage answers 1 — so it is not caught by
-// any "is this a PDF" check; only the descent loop inside Page(1) notices, by
-// never leaving it. Built here in code, at about 220 bytes, so the repository
-// carries no third-party binary to reproduce a denial of service.
+// ledongthuc/pdf's Reader.Page never return, up to v0.0.0-20260907135840: a
+// /Pages node that lists itself in its own /Kids. Everything else about it is
+// valid — the cross-reference table is correct, pdf.Open succeeds and NumPage
+// answers 1 — so it is not caught by any "is this a PDF" check, and the versions
+// after that one do not name it either: Page(1) gives up 1024 levels down and
+// returns an empty page. Built here in code, at about 220 bytes, so the
+// repository carries no third-party binary to reproduce a denial of service.
 func cyclicPageTreePDF() []byte {
 	return buildPDF([]string{
 		"<</Type/Catalog/Pages 2 0 R>>",
@@ -77,11 +78,12 @@ func mustReturnWithin(t *testing.T, limit time.Duration, what string, work func(
 }
 
 // TestReadModes_CyclicPageTreeCannotHang is the regression test for the denial
-// of service this whole file exists to prevent: before the page-tree check, a
-// ~220-byte PDF whose /Pages node cites itself sent Reader.Page into a loop that
-// never ended, and every read mode inherited it. Each mode is given a hard
-// deadline, so a regression fails here by name instead of hanging the suite, and
-// all three must name the same cause in the same words.
+// of service the page-tree check was written for: a ~220-byte PDF whose /Pages
+// node cites itself sent Reader.Page into a loop that never ended, and every read
+// mode inherited it. The reader stops by itself now, so a lost check shows here
+// as the wrong reason, "no text layer", rather than as a hang; each mode is still
+// given a hard deadline, so a reader that loops again fails by name instead of
+// hanging the suite. All three must name the same cause in the same words.
 func TestReadModes_CyclicPageTreeCannotHang(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "cycle.pdf")
 	if err := os.WriteFile(path, cyclicPageTreePDF(), 0o600); err != nil {

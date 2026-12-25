@@ -81,7 +81,10 @@ entry left is a valid state, not an error: `make gen-vex` writes a document with
 an empty statement list, `check-vex` accepts it, and a release writes a copy with
 none, so its `statements` count is 0 and nothing is attested or uploaded. That is
 the state since GO-2026-5932, the one advisory ever declared, was fixed by
-x/crypto v0.58.1, which removed the `openpgp` packages it names.
+x/crypto v0.59.0, the first release without the `openpgp` packages it names. The
+committed file is then a placeholder of this project and not a valid OpenVEX
+document, whose schema asks for at least one statement, and it is never
+published in that state.
 
 **The measurement is remade on every run, not trusted.** The scan reads modules,
 so on its own a `not-linked` declaration would be a claim made once by hand. The
@@ -388,6 +391,13 @@ indirection the audit allows. `syft` and `oras` are fetched by hand in jobs that
 hold a signing identity, so they are pinned there with a SHA256 beside each
 install; Dependabot does not see a `curl`, so those move when somebody moves
 them.
+
+The two analysis tools CI installs are pinned as well, for a different reason: a
+linter release brings new checks, and at `@latest` one turned every open pull
+request red with no commit here to explain it. `golangci-lint` is
+`GOLANGCI_LINT_VERSION` in the `Makefile` and moves by hand; `govulncheck` is
+built at the version `cmd/audit_binary_vulns/go.mod` requires, which Dependabot
+moves, and reads the current vulnerability database whatever its version.
 
 **The cosign major is load-bearing beyond the pin.** It decides how a signature
 is attached, and a 2.x client reports "no signatures found" on an image a 3.x
