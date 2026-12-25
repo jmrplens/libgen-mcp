@@ -176,7 +176,7 @@ func TestRunValidatesConfig(t *testing.T) {
 // io.EOF used to be two rows here, and they were the reason an unreachable arm
 // looked load-bearing for as long as it did: the predicate accepted the
 // sentinel, so the test passed, while nothing that reaches the predicate ever
-// carries it. Measured against SDK v1.8.0, Run returns nil when the client
+// carries it. Measured against SDK v1.9.1, Run returns nil when the client
 // closes its pipe — idle or mid-call — so the nil row below is what actually
 // covers a client hanging up, and test/e2e/stdio's shutdown cases are what
 // assert the exit status a supervisor reads.

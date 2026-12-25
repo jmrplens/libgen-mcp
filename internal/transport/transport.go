@@ -6,6 +6,15 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
+// StreamKeepAlive is how long an event stream may stay silent before a comment
+// frame is written to it, on every stream this server answers: the SDK keeps
+// the response to a POST alive at this interval ([StreamableHTTP] hands it
+// over), and cmd/server's stream wrapper keeps the rest.
+//
+// 25 seconds leaves room for two frames inside nginx's proxy_read_timeout, 60
+// seconds by default. The SDK's own default is 30 seconds, which does not.
+const StreamKeepAlive = 25 * time.Second
+
 // Options carries the HTTP-transport tuning flags.
 type Options struct {
 	// Stateless serves sessionless streamable HTTP (SEP-2567): no
@@ -59,6 +68,9 @@ func DefaultOptions() Options { return Options{Stateless: true} }
 // Streamable HTTP client reads as JSON. Switching it off without the guard
 // removes the protection; adding the guard without switching it off leaves the
 // SDK refusing what the guard permits, one layer further in.
+//
+// StreamKeepAlive is stated rather than left to the SDK's default, so that the
+// response to a POST and a standalone GET stream go quiet for the same time.
 func StreamableHTTP(opts Options) *mcp.StreamableHTTPOptions {
 	return &mcp.StreamableHTTPOptions{
 		Stateless:                    opts.Stateless,
@@ -67,5 +79,6 @@ func StreamableHTTP(opts Options) *mcp.StreamableHTTPOptions {
 		SessionTimeout:               opts.SessionTimeout,
 		PropagateRequestCancellation: true,
 		DisableLocalhostProtection:   true,
+		StreamKeepAlive:              StreamKeepAlive,
 	}
 }

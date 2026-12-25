@@ -135,7 +135,7 @@ func newHealthResponse(startedAt, now time.Time, digest string, isDraining bool)
 // fingerprint is digest and whose draining flag is draining. It requires no
 // authentication.
 func healthHandler(digest string, draining *atomic.Bool) http.HandlerFunc {
-	return func(w http.ResponseWriter, _ *http.Request) {
+	return func(w http.ResponseWriter, r *http.Request) {
 		body := newHealthResponse(processStartTime, time.Now(), digest, draining != nil && draining.Load())
 		w.Header().Set(headerContentType, mediaTypeJSON)
 		if body.Status == healthStatusDraining {
@@ -144,9 +144,12 @@ func healthHandler(digest string, draining *atomic.Bool) http.HandlerFunc {
 			w.Header().Set("Cache-Control", "no-store")
 			w.WriteHeader(http.StatusServiceUnavailable)
 		}
-		// A client that went away mid-write is not something this handler can
-		// act on.
-		_ = json.NewEncoder(w).Encode(body)
+		// A prober that hangs up before the body is something this handler can
+		// name and not act on, and one that always does would write a line per
+		// probe, so the line is at DEBUG.
+		if err := json.NewEncoder(w).Encode(body); err != nil {
+			slog.DebugContext(r.Context(), "failed to write the health response", "error", err)
+		}
 	}
 }
 

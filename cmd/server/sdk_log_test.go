@@ -1,13 +1,17 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"log/slog"
 	"maps"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/modelcontextprotocol/go-sdk/jsonrpc"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/jmrplens/libgen-mcp/v2/internal/logging"
@@ -268,6 +272,140 @@ func TestAComposedSDKMessageMovesOffTheMessage(t *testing.T) {
 	}
 	if !telemetry.ExportStrippedFields[telemetry.LogFieldSDKMessage] {
 		t.Errorf("%q is not on the export strip list", telemetry.LogFieldSDKMessage)
+	}
+}
+
+// TestWhatAClientWroteInACancellationIsStrippedOnExport drives the real SDK
+// with the notification that cancels a request, carrying a reason of the
+// client's own.
+//
+// The SDK logs the request id and the reason under names the export leg does
+// not strip. It writes them at DEBUG, which is below that leg's floor today, and
+// neither the level nor the floor is what should keep a client's text out of the
+// collector. They have to arrive under fields it strips, with stderr still
+// holding both.
+func TestWhatAClientWroteInACancellationIsStrippedOnExport(t *testing.T) {
+	_, records := sdkStream(t, slog.LevelDebug)
+
+	serverEnd, clientEnd := mcp.NewInMemoryTransports()
+	session, err := newCardTestServer().Connect(t.Context(), serverEnd, nil)
+	if err != nil {
+		t.Fatalf("server connect: %v", err)
+	}
+	t.Cleanup(func() { _ = session.Close() })
+	conn, err := clientEnd.Connect(t.Context())
+	if err != nil {
+		t.Fatalf("client connect: %v", err)
+	}
+	t.Cleanup(func() { _ = conn.Close() })
+
+	params := json.RawMessage(`{"requestId":"the-planted-id","reason":"the-planted-reason"}`)
+	if err = conn.Write(t.Context(), &jsonrpc.Request{Method: "notifications/" + "cancel" + "led", Params: params}); err != nil {
+		t.Fatalf("write the cancellation: %v", err)
+	}
+
+	var record map[string]any
+	found := false
+	for deadline := time.Now().Add(5 * time.Second); !found && time.Now().Before(deadline); {
+		if record, found = sdkRecord(records(), sdkPeerCanceled); !found {
+			time.Sleep(5 * time.Millisecond)
+		}
+	}
+	if !found {
+		t.Fatalf("the SDK wrote no %q record: %v", sdkPeerCanceled, records())
+	}
+	attrs := sdkGroup(t, record)
+	for field, want := range map[string]string{
+		telemetry.LogFieldClientRequestID:    "the-planted-id",
+		telemetry.LogFieldClientCancelReason: "the-planted-reason",
+	} {
+		t.Run(field, func(t *testing.T) {
+			if got := attrs[field]; got != want {
+				t.Errorf("sdk.%s = %v, want %q on stderr", field, got, want)
+			}
+			if !telemetry.ExportStrippedFields[field] {
+				t.Errorf("%q is not on the export strip list", field)
+			}
+		})
+	}
+	for key, value := range attrs {
+		if text, _ := value.(string); strings.Contains(text, "the-planted") && !telemetry.ExportStrippedFields[key] {
+			t.Errorf("sdk.%s = %q, a value the client wrote under a field the export leg carries", key, text)
+		}
+	}
+}
+
+// errPeerGone is what every write to an [undeliverableTransport] answers.
+var errPeerGone = errors.New("the peer is gone")
+
+// undeliverableTransport connects like the transport it wraps and fails every
+// write, which is what a client that went away before its answer looks like.
+type undeliverableTransport struct{ mcp.Transport }
+
+// Connect returns the wrapped connection with its writes failing.
+func (u undeliverableTransport) Connect(ctx context.Context) (mcp.Connection, error) {
+	conn, err := u.Transport.Connect(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return undeliverableConn{conn}, nil
+}
+
+// undeliverableConn reads from the peer and can write nothing back.
+type undeliverableConn struct{ mcp.Connection }
+
+// Write always fails.
+func (undeliverableConn) Write(context.Context, jsonrpc.Message) error { return errPeerGone }
+
+// TestTheIDOfAnUndeliveredResponseIsStrippedOnExport drives the real SDK with a
+// request whose answer cannot be written.
+//
+// The SDK logs that at WARN, which the export leg carries, with the request's id
+// under a name that leg does not strip. The id is whatever the client chose. A
+// record written by hand would pass against any message and any attribute name,
+// so the line comes from the SDK: a release that renames either fails here
+// instead of sending the id to the collector.
+func TestTheIDOfAnUndeliveredResponseIsStrippedOnExport(t *testing.T) {
+	_, records := sdkStream(t, slog.LevelInfo)
+
+	serverEnd, clientEnd := mcp.NewInMemoryTransports()
+	session, err := newCardTestServer().Connect(t.Context(), undeliverableTransport{serverEnd}, nil)
+	if err != nil {
+		t.Fatalf("server connect: %v", err)
+	}
+	t.Cleanup(func() { _ = session.Close() })
+	conn, err := clientEnd.Connect(t.Context())
+	if err != nil {
+		t.Fatalf("client connect: %v", err)
+	}
+	t.Cleanup(func() { _ = conn.Close() })
+
+	id, err := jsonrpc.MakeID("the-planted-id")
+	if err != nil {
+		t.Fatalf("make the request id: %v", err)
+	}
+	if err = conn.Write(t.Context(), &jsonrpc.Request{ID: id, Method: "ping"}); err != nil {
+		t.Fatalf("write the request: %v", err)
+	}
+
+	var record map[string]any
+	found := false
+	for deadline := time.Now().Add(5 * time.Second); !found && time.Now().Before(deadline); {
+		if record, found = sdkRecord(records(), sdkResponseWriteError); !found {
+			time.Sleep(5 * time.Millisecond)
+		}
+	}
+	if !found {
+		t.Fatalf("the SDK wrote no %q record: %v", sdkResponseWriteError, records())
+	}
+	attrs := sdkGroup(t, record)
+	if got := attrs[telemetry.LogFieldClientRequestID]; got != "the-planted-id" {
+		t.Errorf("sdk.%s = %v, want the client's id on stderr", telemetry.LogFieldClientRequestID, got)
+	}
+	for key, value := range attrs {
+		if text, _ := value.(string); strings.Contains(text, "the-planted") && !telemetry.ExportStrippedFields[key] {
+			t.Errorf("sdk.%s = %q, a value the client wrote under a field the export leg carries", key, text)
+		}
 	}
 }
 

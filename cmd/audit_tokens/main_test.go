@@ -31,7 +31,9 @@ func (errCodec) Count(string) (int, error) { return 0, errors.New("count unavail
 func (errCodec) Encode(string) ([]uint, []string, error) {
 	return nil, nil, errors.New("encode unavailable")
 }
-func (errCodec) Decode([]uint) (string, error) { return "", errors.New("decode unavailable") }
+func (errCodec) Decode([]uint) (string, error)    { return "", errors.New("decode unavailable") }
+func (errCodec) ErrorMode() tokenizer.ErrorMode   { return tokenizer.ErrorModeNone }
+func (errCodec) SetErrorMode(tokenizer.ErrorMode) {}
 
 // TestCountTokensWith_Fallbacks verifies both bytes/4 fallback branches: a nil
 // codec and an encode error. Both must return len(data)/4.

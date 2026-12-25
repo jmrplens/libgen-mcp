@@ -578,8 +578,8 @@ func TestExportStrippedFieldsNamesEverySensitiveField(t *testing.T) {
 	t.Parallel()
 
 	want := []string{
-		"annas_key", "charged_address", "http_server_error", "panic",
-		"query", "request_host", "sdk_message", "stack", "title", "unpaywall_email",
+		"annas_key", "charged_address", "client_cancel_reason", "client_request_id",
+		"http_server_error", "panic", "query", "request_host", "sdk_message", "stack", "title", "unpaywall_email",
 	}
 	got := make([]string, 0, len(ExportStrippedFields))
 	for name := range ExportStrippedFields {

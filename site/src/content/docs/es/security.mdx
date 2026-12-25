@@ -190,18 +190,18 @@ Cómo verificar cada canal, con las órdenes, está en [Instalación → Verific
 
 ### Lo que informa un escáner, y la declaración VEX
 
-Un escáner que lee el binario del servidor (Trivy, Docker Scout, osv-scanner, el análisis propio de un registro) informa de **GO-2026-5932** contra `golang.org/x/crypto`. Ese aviso cubre los paquetes `openpgp` del módulo, no tiene versión corregida ni puntuación CVSS, así que algunas herramientas lo muestran sin severidad. El binario no los contiene: el único paquete del módulo que enlaza es `golang.org/x/crypto/ocsp`, que la biblioteca de PDF (pdfcpu) importa para su código de firmas. Un escáner compara el módulo que nombra la información de compilación, no los paquetes enlazados, y por eso aparece el aviso. Puedes comprobar la lista de paquetes tú mismo desde una copia del código:
+Un escáner que lee el binario del servidor (Trivy, Docker Scout, osv-scanner, el análisis propio de un registro) compara los módulos que nombra su información de compilación, no los paquetes enlazados. La puerta de la release (`make check-binary-vulns`) hace la misma pregunta a los seis objetivos de la release y falla ante cualquier aviso salvo que lo acepte una declaración revisada. No hay ninguna declaración en vigor: una release compilada desde el código actual no tiene ningún aviso que explicar.
+
+Las releases hasta la 2.2.1 sí tienen uno: un escáner informa de **GO-2026-5932** contra `golang.org/x/crypto`. Ese aviso cubre los paquetes `openpgp` del módulo y no tiene puntuación CVSS, así que algunas herramientas lo muestran sin severidad. Esos binarios no los contienen: el único paquete del módulo que enlazan es `golang.org/x/crypto/ocsp`, que la biblioteca de PDF (pdfcpu) importa para su código de firmas. Las releases posteriores enlazan una versión del módulo de la que se quitaron los paquetes `openpgp`, así que en ellas el aviso desaparece. Puedes comprobar la lista de paquetes tú mismo desde una copia del código:
 
 ```bash
 go list -deps ./cmd/server | grep '^golang.org/x/crypto'
 ```
 
-La puerta de la release (`make check-binary-vulns`) falla ante cualquier aviso así salvo que lo acepte una declaración revisada, y este está declarado `not-linked`. Esa afirmación no se da por buena tal como está escrita: en cada ejecución, la puerta lee del registro del aviso los paquetes que nombra y falla si alguno aparece en `go list -deps` de cualquiera de los seis objetivos de la release. La declaración sería falsa en cuanto se enlazara un paquete `openpgp`, y eso es justo lo que detiene una release.
+Un aviso de ese tipo se declara `not-linked`, y la afirmación no se da por buena tal como está escrita: en cada ejecución, la puerta lee del registro del aviso los paquetes que nombra y falla si alguno aparece en `go list -deps` de cualquiera de los seis objetivos de la release. Cada una se publica como una declaración [OpenVEX](https://openvex.dev), `not_affected` con la justificación `vulnerable_code_not_present`:
 
-La declaración se publica como una declaración [OpenVEX](https://openvex.dev), `not_affected` con la justificación `vulnerable_code_not_present`:
-
-- [`.vex/libgen-mcp.openvex.json`](https://github.com/jmrplens/libgen-mcp/blob/main/.vex/libgen-mcp.openvex.json), en el repositorio, nombra la release actual (la versión de `VERSION`) y ninguna otra. Se genera a partir de las declaraciones, y una comprobación de CI falla cuando las dos no coinciden, así que una declaración no puede sobrevivir a la evidencia que la sostiene.
-- Desde la 2.2.1, cada release escribe su propia copia, fijada a su versión y al digest de su imagen, solo después de que la puerta haya pasado sobre esa release. Adjunta esa copia a la imagen en GHCR y en Docker Hub como attestation firmada y la publica como el asset `libgen-mcp.openvex.json` de la release. Las releases hasta la 2.2.0 no llevan declaración propia.
+- [`.vex/libgen-mcp.openvex.json`](https://github.com/jmrplens/libgen-mcp/blob/main/.vex/libgen-mcp.openvex.json), en el repositorio, describe el código actual. Se genera a partir de las declaraciones revisadas, y una comprobación de CI falla cuando no coinciden, así que una declaración no puede sobrevivir a la evidencia que la sostiene. Sin ninguna en vigor, el documento no declara nada.
+- Desde la 2.2.1, una release con al menos una declaración escribe su propia copia, fijada a su versión y al digest de su imagen, solo después de que la puerta haya pasado sobre esa release. Adjunta esa copia a la imagen en GHCR y en Docker Hub como attestation firmada y la publica como el asset `libgen-mcp.openvex.json` de la release. Una release sin declaraciones no publica ninguna copia, y las releases hasta la 2.2.0 no llevan declaración propia.
 
 Todos los productos de ambos ficheros llevan versión, así que una declaración no puede suprimir el aviso en una release contra la que no se comprobó. Usa la copia que corresponde a la release que ejecutas.
 
@@ -212,20 +212,20 @@ Todos los productos de ambos ficheros llevan versión, así que una declaración
 | Grype           | Un análisis de la imagen o del binario no informa de este aviso. Un análisis de un SBOM sí: los SBOM SPDX y CycloneDX que adjunta la release, y un SBOM syft-json por defecto, lo muestran todos. `--vex` no lo suprime en los SBOM SPDX publicados, que no llevan el digest ni las etiquetas de la imagen con los que casar una declaración. Solo lo suprime en un SBOM syft-json de la imagen, y solo mediante los productos `pkg:oci` fijados por digest de la copia de una release |
 | Otros registros | Un escáner que no lee VEX sigue mostrando el aviso. La explicación de arriba es la respuesta que dar                                                                                                                                                                                                                                                                                                                                                                                   |
 
-Para comprobarlo tú mismo:
+Para comprobar tú mismo la declaración que lleva la 2.2.1:
 
 ```bash
-# La declaración aplicada desde el registro (adjunta desde la 2.2.1)
-trivy image --vex oci --show-suppressed ghcr.io/jmrplens/libgen-mcp:latest
+# La declaración aplicada desde el registro
+trivy image --vex oci --show-suppressed ghcr.io/jmrplens/libgen-mcp:2.2.1
 
-# La declaración del repositorio, que nombra solo la release actual
-curl -fsSLO https://raw.githubusercontent.com/jmrplens/libgen-mcp/main/.vex/libgen-mcp.openvex.json
-trivy image --vex libgen-mcp.openvex.json --show-suppressed ghcr.io/jmrplens/libgen-mcp:latest
+# La copia de la propia release, que nombra solo esa release
+curl -fsSLO https://github.com/jmrplens/libgen-mcp/releases/download/v2.2.1/libgen-mcp.openvex.json
+trivy image --vex libgen-mcp.openvex.json --show-suppressed ghcr.io/jmrplens/libgen-mcp:2.2.1
 mkdir -p vex && mv libgen-mcp.openvex.json vex/
-docker scout cves --vex-location ./vex docker.io/jmrplens/libgen-mcp:latest
+docker scout cves --vex-location ./vex docker.io/jmrplens/libgen-mcp:2.2.1
 
 # La attestation en sí: quién la firmó y qué dice
-gh attestation verify oci://ghcr.io/jmrplens/libgen-mcp:latest --bundle-from-oci \
+gh attestation verify oci://ghcr.io/jmrplens/libgen-mcp:2.2.1 --bundle-from-oci \
   --predicate-type https://openvex.dev/ns/v0.2.0 -R jmrplens/libgen-mcp
 ```
 

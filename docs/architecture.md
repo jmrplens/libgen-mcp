@@ -843,9 +843,12 @@ both `application/json` and `text/event-stream`, so a bare `text/*` is refused w
 never reaches the question.) The header is scoped to the MCP endpoint; `GET /health` and the
 server card do not carry it.
 
-**A silent stream is kept alive.** Every 25 seconds without a write, a stream receives the SSE
-comment `: keep-alive` — a line starting with `:` carries no field, so a conforming reader
-discards it without producing an event. Clearing this end's write deadline keeps the server from
+**A silent stream is kept alive.** Every 25 seconds without a write, a stream receives an SSE
+comment: a line starting with `:` carries no field, so a conforming reader discards it without
+producing an event. Two writers share the job. The SDK keeps alive the stream that answers a
+`POST`, with a bare `:`, from before the call's first event, so the headers of a silent call go
+out after 25 seconds at the latest; the server sets the interval. The server itself keeps alive
+the session's standalone `GET` stream, with `: keep-alive`. Clearing this end's write deadline keeps the server from
 timing the stream out; it does nothing about the hops in between, and nginx closes an idle
 upstream response at `proxy_read_timeout`, 60 seconds by default. These streams are legitimately
 silent for that long: a resolve may spend `LIBGEN_MCP_RESOLVE_BUDGET` before the first

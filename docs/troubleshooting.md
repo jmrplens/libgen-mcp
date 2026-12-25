@@ -523,16 +523,19 @@ of as it happens, or a long call is cut off with a gateway timeout while it work
 **Meaning.** Responses are Server-Sent Events by default, and a proxy that buffers responses
 holds the stream until it ends. The server sets `X-Accel-Buffering: no` on every SSE response,
 which nginx honors without configuration; a proxy that does not read that header buffers
-anyway. A call that waits on the mirrors can also outlast a proxy's read timeout.
+anyway. A call that waits on the mirrors writes a keep-alive comment every 25 seconds, so only a
+proxy whose read timeout is shorter than that cuts it, or one that buffers and never sees the
+comment.
 
 **Fixes.**
 
 - Turn response buffering off for the MCP route in the proxy (for Apache's `mod_proxy`,
   `flushpackets=on` on the `ProxyPass` line).
-- Raise the proxy's read timeout above the longest call you expect. A download that resolves
-  through several sources can take minutes.
+- Raise the proxy's read timeout above 25 seconds, the longest a stream stays silent.
 - Where the proxy cannot stream at all, `--json-response` answers each request with one
-  `application/json` body instead of a stream.
+  `application/json` body instead of a stream. Nothing is written before that body, so the read
+  timeout has to cover the longest call you expect: a download that resolves through several
+  sources can take minutes.
 
 **How it works.** [Reverse proxy](deploy/reverse-proxy.md).
 
@@ -1359,8 +1362,8 @@ See [Release binaries](install/binary.md).
   compatible`.** The module path carries the major version:
   `go install github.com/jmrplens/libgen-mcp/v2/cmd/server@latest`. Without `/v2`, `@latest`
   quietly resolves the newest 1.x release, and a `@v2.x.y` is refused.
-- **`requires go >= 1.27.4`.** The toolchain is older than the module needs, and
-  `GOTOOLCHAIN=local` stops Go from fetching a newer one. Install Go 1.27.4 or newer, or let
+- **`requires go >= 1.27.5`.** The toolchain is older than the module needs, and
+  `GOTOOLCHAIN=local` stops Go from fetching a newer one. Install Go 1.27.5 or newer, or let
   it switch toolchains.
 - **The command is called `server`.** `go install` names the binary after its package,
   `cmd/server`. Build it with `go build -o libgen-mcp ./cmd/server` from a clone to get the

@@ -243,11 +243,15 @@ func TestSDKVerbosityHandler_ADerivedHandlerKeepsTheClamp(t *testing.T) {
 // docs/guides/telemetry.md says "This server never reads, logs or transforms
 // that variable ... a test asserts the credential never appears in this
 // server's own log output, including when an export fails". The server does not
-// print it; the SDK does, through the sinks this file installs. Its header
-// parser logs the raw pair when one has no "=", logs the raw value when
-// percent-decoding fails, and the log exporter hands otel.Handle the entire
-// variable, so a typo in a non-credential pair prints a perfectly well-formed
-// credential sitting beside it.
+// print it; the SDK did, through the sinks this file installs. Its header
+// parser logged the raw pair when one had no "=", logged the raw value when
+// percent-decoding failed, and the log exporter handed otel.Handle the entire
+// variable, so a typo in a non-credential pair printed a perfectly well-formed
+// credential sitting beside it. The exporters of OpenTelemetry Go v1.48.0
+// (v0.24.0 for logs) name the variable and the malformed entry's position
+// instead, so there is nothing for the redactor to substitute here, and
+// [TestSetDiagnosticSinks_ACredentialTheSDKPrintsIsSubstituted] holds the
+// substitution on the lines the SDK used to write.
 //
 // Three shapes, because each reaches a different branch, and the third is the
 // one the original finding missed: the credential itself is valid and only a
@@ -271,7 +275,7 @@ func TestSetDiagnosticSinks_AMalformedHeaderVariableIsNotPrinted(t *testing.T) {
 		},
 		{
 			// The sharp case: this credential is well formed and would never
-			// be logged on its own. The invalid key beside it is what makes
+			// be logged on its own. The invalid key beside it is what made
 			// the exporter print the whole variable.
 			name:  "a valid credential beside an invalid key",
 			value: "api-key=" + secret + ",x tenant=acme",
@@ -303,13 +307,67 @@ func TestSetDiagnosticSinks_AMalformedHeaderVariableIsNotPrinted(t *testing.T) {
 			// The absence above proves nothing on its own: an SDK that stopped
 			// logging these shapes, a level mapping that dropped them, or a
 			// sink that was never installed all leave it green. The variable
-			// name is kept in the line on purpose, so the pair below is the
-			// positive signal that the branch ran and the substitution with it.
+			// name is kept in the line on purpose, so naming it is the positive
+			// signal that the branch ran and reached the sinks.
 			if !strings.Contains(printed, "OTEL_EXPORTER_OTLP_HEADERS") {
-				t.Errorf("nothing named the malformed variable, so this row proves no redaction: %s", printed)
+				t.Errorf("nothing named the malformed variable, so this row proves nothing about what is printed: %s", printed)
 			}
-			if !strings.Contains(printed, redactedPlaceholder) {
-				t.Errorf("nothing was substituted, so the credential was never in the line to begin with: %s", printed)
+		})
+	}
+}
+
+// TestSetDiagnosticSinks_ACredentialTheSDKPrintsIsSubstituted holds the
+// substitution itself, on each of the two sinks.
+//
+// The exporters no longer quote a malformed header variable, so the cases above
+// would stay green with the redactor taken out. What a later release prints is
+// not this server's to promise, which is why the redactor stays and why this
+// hands each sink a line with the credential in it: the error handler the one
+// the log exporter wrote before v0.24.0, and the logr stream, which only the
+// SDK can write to, the path of a certificate file it cannot read, which it
+// still quotes.
+func TestSetDiagnosticSinks_ACredentialTheSDKPrintsIsSubstituted(t *testing.T) {
+	const secret = collectorCredentialFixture
+	const value = "api-key=" + secret + ",x tenant=acme"
+
+	tests := []struct {
+		name  string
+		names string
+		print func(t *testing.T)
+	}{
+		{
+			name:  "the error handler",
+			names: "OTEL_EXPORTER_OTLP_HEADERS",
+			print: func(*testing.T) {
+				otel.Handle(errors.New("invalid OTEL_EXPORTER_OTLP_HEADERS value " + value))
+			},
+		},
+		{
+			name:  "the logr stream",
+			names: "read tls ca cert file",
+			print: func(t *testing.T) {
+				t.Helper()
+				t.Setenv("OTEL_EXPORTER_OTLP_CERTIFICATE", "/nonexistent/"+secret+".pem")
+				if _, err := newTraceExporter(context.Background(), ProtocolHTTP); err != nil {
+					t.Fatalf("building the trace exporter: %v", err)
+				}
+			},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Setenv("OTEL_EXPORTER_OTLP_HEADERS", value)
+			var buf bytes.Buffer
+			setDiagnosticSinks(slog.New(slog.NewJSONHandler(&buf, &slog.HandlerOptions{Level: slog.LevelInfo})))
+
+			tt.print(t)
+
+			printed := buf.String()
+			if strings.Contains(printed, secret) {
+				t.Errorf("the collector credential was printed: %s", printed)
+			}
+			if !strings.Contains(printed, redactedPlaceholder) || !strings.Contains(printed, tt.names) {
+				t.Errorf("the line lost the placeholder or what an operator has to fix (%q): %s", tt.names, printed)
 			}
 		})
 	}

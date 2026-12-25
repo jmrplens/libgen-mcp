@@ -120,11 +120,17 @@ const minRedactedSecret = 8
 //
 // The exporters read OTEL_EXPORTER_OTLP*_HEADERS themselves and this server
 // never touches the value, which is the guarantee docs/telemetry.md makes. The
-// SDK does not keep it: its header parser logs the raw pair when one
-// has no "=", logs the raw value when percent-decoding fails, and the log
-// exporter goes further and hands otel.Handle the *entire* variable
-// ("invalid %s value %s"). So a typo in one non-credential pair prints every
-// credential beside it, with the credential itself perfectly well formed.
+// SDK did not keep it before OpenTelemetry Go v1.48.0 (v0.24.0 for the log
+// exporters): its header parser logged the raw pair when one had no "=", logged
+// the raw value when percent-decoding failed, and the log exporter went further
+// and handed otel.Handle the *entire* variable ("invalid %s value %s"). So a
+// typo in one non-credential pair printed every credential beside it, with the
+// credential itself perfectly well formed.
+//
+// Those exporters now name the variable and the position of the malformed
+// entry instead (GHSA-g3pw-h497-xqr9). The redactor stays, because what the SDK
+// prints is not this server's to promise, and a release that quoted a value
+// again would otherwise print the credential.
 //
 // # Why by value and not by message
 //

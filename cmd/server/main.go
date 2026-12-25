@@ -985,7 +985,7 @@ func run(ctx context.Context, spec listenSpec, opts transport.Options, decision 
 // never reaches it, and a message it accepts is one the SDK will buffer.
 //
 // Nothing here translates a closed pipe into a clean exit, because nothing has
-// to: measured against SDK v1.8.0, Run returns nil when the client hangs up,
+// to: measured against SDK v1.9.1, Run returns nil when the client hangs up,
 // both while idle and with a tool call in flight. That is not documented API, so
 // it is pinned from outside instead — test/e2e/stdio's shutdown cases assert the
 // exit status a supervisor reads, and would catch the day it changes.

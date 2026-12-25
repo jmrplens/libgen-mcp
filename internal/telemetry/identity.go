@@ -189,6 +189,13 @@ const (
 	// values are exported as their type, but a message is exported verbatim,
 	// so the text rides under this field and the message is a constant.
 	LogFieldSDKMessage = "sdk_message"
+	// LogFieldClientRequestID and LogFieldClientCancelReason are two values a
+	// client writes that the go-sdk logs: the id it chose for a request, and
+	// the reason it gave for canceling one. The server's SDK logger moves them
+	// here from the SDK's own "id" and "reason" (`cmd/server/sdk_log.go`),
+	// which are too common to strip by name.
+	LogFieldClientRequestID    = "client_request_id"
+	LogFieldClientCancelReason = "client_cancel_reason"
 )
 
 // ExportStrippedFields are the log fields removed from the exported copy at any
@@ -212,16 +219,18 @@ const (
 // and `netguard.RedactURLString`, and not here. A reader who finds this list
 // will otherwise assume it covers that case, so: it does not.
 var ExportStrippedFields = map[string]bool{
-	LogFieldQuery:           true,
-	LogFieldTitle:           true,
-	LogFieldAnnasKey:        true,
-	LogFieldUnpaywallEmail:  true,
-	LogFieldChargedAddress:  true,
-	LogFieldPanic:           true,
-	LogFieldStack:           true,
-	LogFieldRequestHost:     true,
-	LogFieldHTTPServerError: true,
-	LogFieldSDKMessage:      true,
+	LogFieldQuery:              true,
+	LogFieldTitle:              true,
+	LogFieldAnnasKey:           true,
+	LogFieldUnpaywallEmail:     true,
+	LogFieldChargedAddress:     true,
+	LogFieldPanic:              true,
+	LogFieldStack:              true,
+	LogFieldRequestHost:        true,
+	LogFieldHTTPServerError:    true,
+	LogFieldSDKMessage:         true,
+	LogFieldClientRequestID:    true,
+	LogFieldClientCancelReason: true,
 }
 
 // StripExported removes every field in [ExportStrippedFields] from a set of log

@@ -495,13 +495,13 @@ Valen para un servidor arrancado con `--http`. Todo rechazo en el propio endpoin
 		A través del proxy, el progreso de una llamada llega en una sola pieza al final en lugar de según ocurre, o una llamada larga se corta con un timeout de pasarela mientras que directamente funciona.
 	</Fact>
 	<Fact kind="meaning">
-		Las respuestas son Server-Sent Events por defecto, y un proxy que hace buffer de las respuestas retiene el stream hasta que termina. El servidor fija `X-Accel-Buffering: no` en cada respuesta SSE, que nginx respeta sin configuración; un proxy que no lee esa cabecera hace buffer igualmente. Una llamada que espera a los mirrors también puede durar más que el timeout de lectura de un proxy.
+		Las respuestas son Server-Sent Events por defecto, y un proxy que hace buffer de las respuestas retiene el stream hasta que termina. El servidor fija `X-Accel-Buffering: no` en cada respuesta SSE, que nginx respeta sin configuración; un proxy que no lee esa cabecera hace buffer igualmente. Una llamada que espera a los mirrors escribe un comentario de keep-alive cada 25 segundos, así que solo la corta un proxy cuyo timeout de lectura sea menor, o uno que hace buffer y nunca ve el comentario.
 	</Fact>
 	<Fact kind="fixes">
 
     - Desactiva el buffer de respuestas para la ruta MCP en el proxy (en el `mod_proxy` de Apache, `flushpackets=on` en la línea `ProxyPass`).
-    - Sube el timeout de lectura del proxy por encima de la llamada más larga que esperes. Una descarga que se resuelve a través de varias fuentes puede tardar minutos.
-    - Donde el proxy no pueda hacer streaming en absoluto, `--json-response` responde cada petición con un único cuerpo `application/json` en lugar de un stream.
+    - Sube el timeout de lectura del proxy por encima de 25 segundos, lo máximo que un stream pasa en silencio.
+    - Donde el proxy no pueda hacer streaming en absoluto, `--json-response` responde cada petición con un único cuerpo `application/json` en lugar de un stream. No se escribe nada antes de ese cuerpo, así que el timeout de lectura tiene que cubrir la llamada más larga que esperes: una descarga que se resuelve a través de varias fuentes puede tardar minutos.
 
     </Fact>
     <Fact label="Cómo funciona">
@@ -1223,7 +1223,7 @@ Consulta [Binarios de la release](/libgen-mcp/es/install/binary/).
 ### `go install`
 
 - **Se instala una versión antigua, o `module contains a go.mod file, so major version must be compatible`.** La ruta del módulo lleva la versión mayor: `go install github.com/jmrplens/libgen-mcp/v2/cmd/server@latest`. Sin `/v2`, `@latest` resuelve en silencio la release 1.x más reciente, y un `@v2.x.y` se rechaza.
-- **`requires go >= 1.27.4`.** El toolchain es más antiguo de lo que necesita el módulo, y `GOTOOLCHAIN=local` impide que Go descargue uno más nuevo. Instala Go 1.27.4 o posterior, o deja que cambie de toolchain.
+- **`requires go >= 1.27.5`.** El toolchain es más antiguo de lo que necesita el módulo, y `GOTOOLCHAIN=local` impide que Go descargue uno más nuevo. Instala Go 1.27.5 o posterior, o deja que cambie de toolchain.
 - **La orden se llama `server`.** `go install` llama al binario como su paquete, `cmd/server`. Compílalo con `go build -o libgen-mcp ./cmd/server` desde un clon para tener el nombre habitual.
 - **`command not found` tras una instalación correcta.** `$(go env GOPATH)/bin` no está en tu `PATH`.
 

@@ -13,7 +13,7 @@ import (
 //
 // It is what makes an attribute named `level` harmless. The SDK logs
 // "client log level set" with `level` set to the client's chosen severity
-// (`mcp/server.go:2127` in v1.8.0), slog's JSON handler calls the record's own
+// (`mcp/server.go:2442` in v1.9.1), slog's JSON handler calls the record's own
 // severity the same thing, and neither side deduplicates — so the line goes out
 // with two `level` members and a parser keeping the last one reads the severity
 // as whatever the client asked for, or as the empty string. Under a group there
@@ -91,15 +91,18 @@ func (h *sdkLogHandler) Enabled(ctx context.Context, level slog.Level) bool {
 
 // Handle implements [slog.Handler].
 //
-// Two rewrites, each made only when it applies: a record in the per-session
-// chatter is demoted (see [sdkLevelFor]), and a message that is not one of the
+// Three rewrites, each made only when it applies: a record in the per-session
+// chatter is demoted (see [sdkLevelFor]), a message that is not one of the
 // SDK's constants moves under [telemetry.LogFieldSDKMessage] with
-// [sdkComposedMessage] in its place (see [sdkConstantMessages]).
+// [sdkComposedMessage] in its place (see [sdkConstantMessages]), and an
+// attribute whose value the client wrote moves under a field the export leg
+// strips (see [sdkClientFields]).
 func (h *sdkLogHandler) Handle(ctx context.Context, record slog.Record) error {
 	base := h.current()
 	level := sdkLevelFor(record)
 	constant := sdkConstantMessages[record.Message]
-	if level == record.Level && constant {
+	renamed := sdkClientFields[record.Message]
+	if level == record.Level && constant && renamed == nil {
 		return base.Handle(ctx, record)
 	}
 	if !base.Enabled(ctx, level) {
@@ -115,6 +118,9 @@ func (h *sdkLogHandler) Handle(ctx context.Context, record slog.Record) error {
 		rewritten.AddAttrs(slog.String(telemetry.LogFieldSDKMessage, record.Message))
 	}
 	record.Attrs(func(attr slog.Attr) bool {
+		if field, ok := renamed[attr.Key]; ok {
+			attr.Key = field
+		}
 		rewritten.AddAttrs(attr)
 		return true
 	})
@@ -142,7 +148,7 @@ func (h *sdkLogHandler) WithGroup(name string) slog.Handler {
 // [telemetry.LogFieldSDKMessage].
 const sdkComposedMessage = "the MCP SDK logged a message it composed at run time"
 
-// sdkConstantMessages is every message go-sdk v1.8.0 passes to its logger as a
+// sdkConstantMessages is every message go-sdk v1.9.1 passes to its logger as a
 // literal, and the only messages this handler leaves where the SDK put them.
 //
 // # Why the rest are moved
@@ -184,14 +190,47 @@ var sdkConstantMessages = map[string]bool{
 	"jsonrpc2 internal error":                           true,
 	"keepalive ping failed; tolerating below threshold": true,
 	"keepalive ping failed; closing session":            true,
-	"handler returned both content and inputRequests":   true,
+	sdkMixedResult:                                      true,
 	"excluding nil tool from tools/list":                true,
 	"excluding tool from tools/list":                    true,
+	sdkPeerCanceled:                                     true,
+	sdkResponseWriteError:                               true,
+}
+
+// sdkMixedResult is the line the SDK writes when a handler answers with a
+// result and a further question at once.
+const sdkMixedResult = "handler returned both content and inputRequests or requestState"
+
+// sdkPeerCanceled is the line the SDK writes, at DEBUG, when a client cancels
+// a request. It is assembled for the reason [sdkRunCanceled] is.
+var sdkPeerCanceled = "request " + "cancel" + "led by the peer"
+
+// sdkResponseWriteError is the line the SDK writes when an answer could not be
+// delivered.
+const sdkResponseWriteError = "failed to write response"
+
+// sdkClientFields names, for each of the SDK's messages that carries one, the
+// attributes whose value the client wrote, and the field each moves under.
+//
+// A request's id is whatever the client chose, and a cancellation's reason is
+// free text of its own. stderr keeps both, because an operator reading a
+// session that misbehaves wants them, and the collector gets neither. The SDK
+// calls them "id" and "reason", which the strip list cannot name without
+// taking this server's own fields of those names, so they are renamed here
+// rather than listed there.
+var sdkClientFields = map[string]map[string]string{
+	sdkPeerCanceled: {
+		"id":     telemetry.LogFieldClientRequestID,
+		"reason": telemetry.LogFieldClientCancelReason,
+	},
+	sdkResponseWriteError: {
+		"id": telemetry.LogFieldClientRequestID,
+	},
 }
 
 // sdkSessionChatter is the set of messages the SDK emits once per session.
 //
-// Every one of them is INFO in go-sdk v1.8.0 and every one of them is per
+// Every one of them is INFO in go-sdk v1.9.1 and every one of them is per
 // request on a stateless deployment, which is the default here. Demoted rather
 // than dropped: the whole reason to ask the SDK for its logs is to have them
 // when a session is behaving strangely, and that is a debugging session.

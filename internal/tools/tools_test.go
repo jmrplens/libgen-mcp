@@ -732,10 +732,10 @@ func TestDownloadFailureCarriesNextSteps(t *testing.T) {
 // The handler used to return a zero DownloadOutput alongside it, which the output
 // schema then rendered as path="", size_bytes=0 and verified=false — required fields
 // asserting the results of a download that never happened, with path being exactly
-// the field a model reads to locate the file. The SDK marshals and validates that
-// output for an IsError result just as it does for a successful one, so the day any
-// of those fields gains a constraint the failure would become a JSON-RPC protocol
-// error and the actionable message would be lost.
+// the field a model reads to locate the file. Up to go-sdk 1.8.0 the SDK marshaled
+// and validated that output for an IsError result just as it did for a successful
+// one; since 1.9 it drops it. The test holds the shape either way, since what a
+// client receives must not depend on which of the two the SDK does.
 func TestDownloadFailureSendsNoStructuredContent(t *testing.T) {
 	cfg := &config.Config{DownloadDir: t.TempDir(), Timeout: 5 * time.Second, RateRPS: 1000, RateBurst: 100, RetryAttempts: 1}
 	session := newDownloadSession(t, cfg, staticMirrors{}, libgen.WithSources(md5ErrSource{}))

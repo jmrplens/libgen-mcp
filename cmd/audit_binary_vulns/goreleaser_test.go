@@ -137,7 +137,7 @@ func TestReadBuilds_RefusesWhatItCannotReadExactly(t *testing.T) {
 		{name: "global env", content: "env: [GOEXPERIMENT=boringcrypto]\nbuilds:\n  - id: x\n    main: .\n    goos: [linux]\n    goarch: [amd64]\n", want: "sets a global env, which every build inherits"},
 		{name: "gomod proxy", content: "gomod:\n  proxy: true\nbuilds:\n  - id: x\n    main: .\n    goos: [linux]\n    goarch: [amd64]\n", want: "sets gomod.proxy, which changes how every build fetches or builds the module"},
 		{name: "a before key other than hooks", content: "before:\n  hooks: [go mod download]\n  other: x\nbuilds:\n  - id: x\n    main: .\n    goos: [linux]\n    goarch: [amd64]\n", want: "sets before.other, which this command does not read"},
-		{name: "a before that is not a mapping", content: "before: x\nbuilds:\n  - id: x\n    main: .\n    goos: [linux]\n    goarch: [amd64]\n", want: ".goreleaser.yml: before: yaml: unmarshal errors"},
+		{name: "a before that is not a mapping", content: "before: x\nbuilds:\n  - id: x\n    main: .\n    goos: [linux]\n    goarch: [amd64]\n", want: ".goreleaser.yml: before: yaml: construct errors"},
 		{name: "a hook other than go mod download", content: "before:\n  hooks:\n    - go mod download\n    - go generate ./...\nbuilds:\n  - id: x\n    main: .\n    goos: [linux]\n    goarch: [amd64]\n", want: "before.hooks[1] is not \"go mod download\"; a hook may change the source"},
 		{name: "a hook written with options", content: "before:\n  hooks:\n    - cmd: go mod download\n      dir: sub\nbuilds:\n  - id: x\n    main: .\n    goos: [linux]\n    goarch: [amd64]\n", want: "before.hooks[0] is not \"go mod download\""},
 		{name: "override env", content: "builds:\n  - id: x\n    main: .\n    goos: [linux]\n    goarch: [amd64]\n    overrides:\n      - goos: linux\n        ldflags: [-s]\n      - goos: linux\n        env: [GOEXPERIMENT=boringcrypto]\n", want: "x overrides[1] sets env; an override may change ldflags and nothing else"},
@@ -145,7 +145,7 @@ func TestReadBuilds_RefusesWhatItCannotReadExactly(t *testing.T) {
 		{name: "override tags", content: "builds:\n  - id: x\n    main: .\n    goos: [linux]\n    goarch: [amd64]\n    overrides:\n      - goos: linux\n        tags: [extra]\n", want: "x overrides[0] sets tags"},
 		{name: "a key reached through an alias", content: "base: &b\n  id: x\n  main: .\n  goos: [linux]\n  goarch: [amd64]\n  tags: [netgo]\nbuilds:\n  - *b\n", want: "x sets tags"},
 		{name: "a merge key", content: "base: &b\n  goos: [linux]\n  goarch: [amd64]\nbuilds:\n  - id: x\n    main: .\n    <<: *b\n", want: "x sets <<"},
-		{name: "an entry that is not a mapping", content: "builds:\n  - ./cmd/x\n", want: "builds[0]: yaml: unmarshal errors"},
+		{name: "an entry that is not a mapping", content: "builds:\n  - ./cmd/x\n", want: "builds[0]: yaml: construct errors"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()

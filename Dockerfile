@@ -1,11 +1,11 @@
-# syntax=docker/dockerfile:1@sha256:ecfaec9ed6d810b56388c508f4121597bfbba70d41a6dfeee4d8cad5f295fc32
+# syntax=docker/dockerfile:1@sha256:572cebbc2b15e6f84c077742952674889cb63cd5e9b80abdffcbe587b6f19183
 
 # --- Build stage ---
 # Both bases are pinned by digest, and the frontend above with them. A tag is a
 # moving target: the same Dockerfile would build different images on different
 # days, so a reproducible build and an attestation that names what went into it
 # both rest on this. Bumping one is a deliberate act with a diff.
-FROM --platform=$BUILDPLATFORM golang:1.27-alpine@sha256:0a5f7fe796599ff487605987432e7619ae45beeb2fba4c2ce0b907879932aebf AS builder
+FROM --platform=$BUILDPLATFORM golang:1.27-alpine@sha256:8a75a689dd0c842764e6df05ff6d8a06fd2c2824f3668352f747bef28e6b39fa AS builder
 
 # hadolint ignore=DL3018
 RUN apk add --no-cache git ca-certificates
@@ -76,7 +76,7 @@ RUN --mount=type=cache,target=/go/pkg/mod \
 	-targets "${TARGETOS}/${TARGETARCH}" /out/libgen-mcp
 
 # --- Runtime stage ---
-FROM alpine:3.24@sha256:294b683cb724975bec92580e1e685676bd4b50bda910ddb8c51d4cabeaec77e6
+FROM alpine:3.25@sha256:deacde40308b959536d03736c06b3d40e090189155a25fe244ec5c606cf9dc2e
 
 # The licences' directory is made here, 0755, because a COPY --chmod that has to
 # create its destination's parent gives the directory the file's mode, and a
