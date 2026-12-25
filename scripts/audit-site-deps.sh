@@ -10,8 +10,8 @@
 # fails.
 #
 # Advisories already judged live in site/pnpm-workspace.yaml under
-# auditConfig.ignoreGhsas, each with its reason beside it. That is the only
-# place pnpm reads them from.
+# audit.ignore, each with its reason beside it. That is the only place pnpm
+# reads them from.
 #
 # PNPM names the pnpm command, and SITE_DIR the directory to audit. Both exist
 # so the classification can be driven against a stand-in pnpm by the test
@@ -43,7 +43,7 @@ fi
 # first: nothing below may excuse a run that found something.
 if grep -qE '[0-9]+ vulnerabilit(y|ies) found' <<< "$output"; then
 	echo "FAIL: pnpm audit reports an advisory rated high or higher in site/." >&2
-	echo "Update the dependency, or record why it does not apply under auditConfig.ignoreGhsas in site/pnpm-workspace.yaml." >&2
+	echo "Update the dependency, or record why it does not apply under audit.ignore in site/pnpm-workspace.yaml." >&2
 	exit "$status"
 fi
 

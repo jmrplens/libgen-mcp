@@ -3,12 +3,18 @@ package main
 import (
 	"bytes"
 	"context"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/modelcontextprotocol/go-sdk/mcp"
+
+	"github.com/jmrplens/libgen-mcp/v2/internal/mcpotel"
+	"github.com/jmrplens/libgen-mcp/v2/internal/transport"
 )
 
 // recordingWriter is a ResponseWriter that reports what was done to the real
@@ -87,11 +93,25 @@ func withKeepAliveInterval(t *testing.T, d time.Duration) {
 	sseKeepAliveInterval = d
 }
 
-// serveSSE drives handler through the middleware against a recording writer.
+// serveSSE drives handler through the middleware against a recording writer, as
+// the response to a POST, which is what a tool call is.
 func serveSSE(t *testing.T, handler http.HandlerFunc) *recordingWriter {
 	t.Helper()
+	return serveSSEMethod(t, http.MethodPost, handler)
+}
+
+// serveGETStream drives handler as the response to a GET, the standalone stream
+// of a stateful session and the one this wrapper keeps alive itself.
+func serveGETStream(t *testing.T, handler http.HandlerFunc) *recordingWriter {
+	t.Helper()
+	return serveSSEMethod(t, http.MethodGet, handler)
+}
+
+// serveSSEMethod drives handler through the middleware for a request of method.
+func serveSSEMethod(t *testing.T, method string, handler http.HandlerFunc) *recordingWriter {
+	t.Helper()
 	rec := newRecordingWriter()
-	req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/", strings.NewReader("{}"))
+	req := httptest.NewRequestWithContext(t.Context(), method, "/", strings.NewReader("{}"))
 	sseAware(handler).ServeHTTP(rec, req)
 	return rec
 }
@@ -179,7 +199,7 @@ func TestSSEWriteCommitsTheResponseOnItsOwn(t *testing.T) {
 func TestSSEKeepAliveFillsASilentStream(t *testing.T) {
 	withKeepAliveInterval(t, 10*time.Millisecond)
 
-	rec := serveSSE(t, func(w http.ResponseWriter, _ *http.Request) {
+	rec := serveGETStream(t, func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set(headerContentType, "text/event-stream")
 		w.WriteHeader(http.StatusOK)
 		time.Sleep(120 * time.Millisecond)
@@ -201,7 +221,7 @@ func TestSSEKeepAliveFillsASilentStream(t *testing.T) {
 func TestSSEKeepAliveDoesNotTouchAJSONResponse(t *testing.T) {
 	withKeepAliveInterval(t, 10*time.Millisecond)
 
-	rec := serveSSE(t, func(w http.ResponseWriter, _ *http.Request) {
+	rec := serveGETStream(t, func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set(headerContentType, "application/json")
 		w.WriteHeader(http.StatusOK)
 		time.Sleep(60 * time.Millisecond)
@@ -225,7 +245,7 @@ func TestSSEKeepAliveNeverSplitsAnEvent(t *testing.T) {
 	const event = "event: message\ndata: {\"jsonrpc\":\"2.0\",\"method\":\"notifications/progress\"}\n\n"
 	const events = 50
 
-	rec := serveSSE(t, func(w http.ResponseWriter, _ *http.Request) {
+	rec := serveGETStream(t, func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set(headerContentType, "text/event-stream")
 		w.WriteHeader(http.StatusOK)
 		for range events {
@@ -312,7 +332,7 @@ func TestSSEKeepAliveSkipsAStreamThatIsNotIdle(t *testing.T) {
 func TestSSEKeepAliveStopsWithTheHandler(t *testing.T) {
 	withKeepAliveInterval(t, 5*time.Millisecond)
 
-	rec := serveSSE(t, func(w http.ResponseWriter, _ *http.Request) {
+	rec := serveGETStream(t, func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set(headerContentType, "text/event-stream")
 		w.WriteHeader(http.StatusOK)
 		time.Sleep(20 * time.Millisecond)
@@ -325,16 +345,16 @@ func TestSSEKeepAliveStopsWithTheHandler(t *testing.T) {
 	}
 }
 
-// TestSSEKeepAliveEndsWhenTheClientGoesAway covers the other exit: a POST whose
-// caller hung up mid-stream must not leave a goroutine writing to a dead
-// connection for the life of the handler.
+// TestSSEKeepAliveEndsWhenTheClientGoesAway covers the other exit: a stream
+// whose caller hung up must not leave a goroutine writing to a dead connection
+// for the life of the handler.
 func TestSSEKeepAliveEndsWhenTheClientGoesAway(t *testing.T) {
 	withKeepAliveInterval(t, 5*time.Millisecond)
 
 	rec := newRecordingWriter()
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
-	req := httptest.NewRequestWithContext(ctx, http.MethodPost, "/", strings.NewReader("{}"))
+	req := httptest.NewRequestWithContext(ctx, http.MethodGet, "/", http.NoBody)
 
 	sseAware(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set(headerContentType, "text/event-stream")
@@ -347,6 +367,78 @@ func TestSSEKeepAliveEndsWhenTheClientGoesAway(t *testing.T) {
 	// written after the client was gone.
 	if got := rec.written(); got != "" {
 		t.Errorf("the heartbeat kept writing after the client disconnected: %q", got)
+	}
+}
+
+// TestSSEKeepAliveOfASilentToolCallIsTheSDKsAlone holds the stream this
+// wrapper's heartbeat cannot reach: a streamed POST whose tool sends nothing
+// before its result.
+//
+// The SDK writes nothing on such a response, its headers included, until the
+// first event, and the heartbeat here starts when a response commits, so up to
+// go-sdk v1.8.0 a search held by a slow mirror was silent on the wire for as
+// long as it ran and a proxy's idle timer cut it. go-sdk v1.9.0 writes a
+// comment of its own after an interval of silence, which commits the response.
+// So the headers arrive while the tool is still running, and the stream carries
+// the SDK's comments, then the result, and none of this wrapper's frames.
+func TestSSEKeepAliveOfASilentToolCallIsTheSDKsAlone(t *testing.T) {
+	const interval = 10 * time.Millisecond
+	withKeepAliveInterval(t, interval)
+
+	release := make(chan struct{})
+	finish := sync.OnceFunc(func() { close(release) })
+	type noInput struct{}
+	srv := newMCPServer(serverInstructions(true, false), nil, heavyCeiling{}, mcpotel.Options{})
+	mcp.AddTool(srv, &mcp.Tool{Name: "slow", Description: "stub"},
+		func(ctx context.Context, _ *mcp.CallToolRequest, _ noInput) (*mcp.CallToolResult, any, error) {
+			select {
+			case <-release:
+			case <-ctx.Done():
+			}
+			return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: "done"}}}, nil, nil
+		})
+	opts := transport.StreamableHTTP(transport.DefaultOptions())
+	opts.StreamKeepAlive = interval
+	ts := httptest.NewServer(sseAware(mcp.NewStreamableHTTPHandler(func(*http.Request) *mcp.Server { return srv }, opts)))
+	t.Cleanup(ts.Close)
+	t.Cleanup(finish)
+
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	const call = `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"slow","arguments":{}}}`
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, ts.URL, strings.NewReader(call))
+	if err != nil {
+		t.Fatalf("build request: %v", err)
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Accept", "application/json, text/event-stream")
+
+	// Do returns once the headers are in, and the tool is still held then.
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatalf("a tool call that sends nothing before its result put no headers on the wire: %v", err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if got := resp.Header.Get("X-Accel-Buffering"); got != "no" {
+		t.Errorf("X-Accel-Buffering = %q on a stream committed by a keep-alive, want %q", got, "no")
+	}
+	// Several intervals more, so a second heartbeat would have shown itself.
+	time.Sleep(5 * interval)
+	finish()
+
+	raw, err := io.ReadAll(resp.Body)
+	if err != nil {
+		t.Fatalf("read the stream: %v", err)
+	}
+	body := string(raw)
+	if !strings.HasPrefix(body, ":\n\n") {
+		t.Errorf("the stream does not open with the SDK's keep-alive comment: %q", truncateForTest(body))
+	}
+	if !strings.Contains(body, `"done"`) {
+		t.Errorf("the result did not arrive after the keep-alives: %q", truncateForTest(body))
+	}
+	if strings.Contains(body, string(sseKeepAliveFrame)) {
+		t.Errorf("the stream carries this wrapper's heartbeat beside the SDK's: %q", truncateForTest(body))
 	}
 }
 

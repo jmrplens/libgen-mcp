@@ -8,7 +8,7 @@ import (
 	"strings"
 	"testing"
 
-	yaml "go.yaml.in/yaml/v3"
+	yaml "go.yaml.in/yaml/v4"
 )
 
 // contains reports whether any finding mentions want, so a case can assert what
@@ -104,7 +104,7 @@ pip install --require-hashes -r requirements.txt
 // TestPinningTheActionDoesNotPinWhatItDownloads is the gap this rule exists
 // for, and the one indirection it allows.
 func TestPinningTheActionDoesNotPinWhatItDownloads(t *testing.T) {
-	doc := map[string]any{"env": map[string]any{"GORELEASER_VERSION": "v2.18.2"}}
+	doc := map[string]any{"env": map[string]any{"GORELEASER_VERSION": "v2.20.7"}}
 
 	cases := []struct {
 		name string
@@ -126,7 +126,7 @@ func TestPinningTheActionDoesNotPinWhatItDownloads(t *testing.T) {
 	}
 
 	for _, ok := range []map[string]any{
-		{"version": "v2.18.2"},
+		{"version": "v2.20.7"},
 		{"version": "${{ env.GORELEASER_VERSION }}"},
 	} {
 		t.Run(fmt.Sprint(ok["version"]), func(t *testing.T) {

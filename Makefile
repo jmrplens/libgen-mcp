@@ -20,7 +20,7 @@
         audit-test-goroutines check-test-goroutines check-test-file-names \
         audit-test-subtests fix-test-subtests check-test-subtests \
         validate-http-stateless \
-        install-tools release-check check-manifests check-stamper \
+        install-tools install-golangci-lint install-govulncheck release-check check-manifests check-stamper \
         check-server-json-packages check-supply-chain check-verify-published check-mcpb check-npm-launcher \
         check-homebrew-tap elf-standalone check-elf-standalone \
         check-pr-description audit-site-deps check-ci-scripts \
@@ -47,6 +47,11 @@ GO_ANALYSIS_PKGS := ./...
 # file, which is how a whole harness can go unanalyzed — so a new tag belongs
 # here in the same change that introduces it.
 GO_ANALYSIS_TAGS := e2e,eval,httpe2e,stdioe2e,collectore2e
+# The linter's version, for CI's golangci-lint job and install-tools alike.
+# Pinned because a new release brings new checks: at @latest one turned the job
+# red on every open pull request with no commit here to explain it. Dependabot
+# does not see this line, so it moves when somebody moves it.
+GOLANGCI_LINT_VERSION := v2.16.0
 COVERAGE_MIN     := 90
 # Everything this module builds is measured. The rest of cmd/ used to be out,
 # on the premise that build tooling is gated by its own check-* targets rather
@@ -205,61 +210,27 @@ coverage-conditions: ## Report the boolean conditions of PKG never evaluated bot
 # The recipe is scripts/coverage-mutants.sh, and the reasons below are written
 # out beside the code there as well.
 #
-# A package main is measured through a staged copy. gremlins picks the package
-# whose tests decide a mutant's verdict by walking up from the mutated file
-# until a directory name ends in the package clause's name, and falls back to
-# the module path when none does. For `package main` in cmd/<tool> nothing
-# matches, so every mutant ran `go test` on the module root, package libgenmcp,
-# which has no test file and exits 0: cmd/format_md_tables reported 32 LIVED
-# in under a second without its own tests ever running. The script copies such
-# a package beside itself into <dir>.mutants-main, runs gremlins there, and
-# removes the copy whatever happens: gremlins and every go test run in the
-# background in a process group of their own, so an INT or TERM (what `docker
-# stop` sends) stops them within seconds and the cleanup runs, rather than
-# waiting behind a foreground child until the SIGKILL that skips it.
+# gremlins gives each mutant 8 times what PKG's tests took in its own coverage
+# run, and the three knobs bound that, all plain numbers of seconds.
+# MUTANT_BUDGET is the least a mutant gets, whatever its tests take.
+# MUTANT_DEADLINE_MAX is the most, so a mutant that makes the tests hang is
+# reported within the hour rather than holding a worker for as long as the
+# multiple allows. MUTANT_BUDGET_FLOOR is what neither may go under: below it a
+# deadline is smaller than the cost of starting `go test` and every mutant is
+# reported TIMED OUT having never run, which is not a kill, so it flatters
+# exactly the packages it never managed to test. The build is counted against
+# none of them: gremlins allows for it apart.
 #
-# The per-mutant timeout is derived from PKG's own baseline, because gremlins
-# computes it as that baseline times a coefficient and applies no floor. The
-# baseline is a run of the command gremlins times, `go test -cover
-# -coverprofile ./<pkg>/...` from the module root under the tags and -coverpkg
-# GREMLINS_FLAGS gives it, timed by the clock. It used to be read off the last
-# line of an untagged `go test`, which is the test binary's run without the
-# build, and guessed at 0.010s when that line carried no duration: on
-# internal/version, which has no test file, that was a coefficient of 3001. A
-# package with no test file under its tags is now refused instead, unless an
-# integration run with a -coverpkg naming it lets the module's other tests
-# measure it.
+# A package with no test file under its tags is refused, unless an integration
+# run with a -coverpkg naming it lets the module's other tests measure it, and
+# so is one that does not pass its own tests under the command gremlins runs
+# against each mutant. Gremlins would otherwise run against a suite that already
+# fails, where every mutant is reported KILLED: a perfect score over a broken
+# package.
 #
-# MUTANT_BUDGET is the per-mutant budget in seconds and the coefficient is
-# whatever reaches it, never below 8 so a slow package still gets a real
-# multiple of its own runtime. MUTANT_BUDGET_FLOOR is what the budget may not go
-# under: below it the budget is smaller than the cost of starting `go test` and
-# every mutant is reported TIMED OUT having never run, which is not a kill, so
-# it flatters exactly the packages it never managed to test. MUTANT_DEADLINE_MAX
-# holds each mutant's deadline to about that many seconds, so a mutant that
-# makes the tests hang is reported within the hour rather than holding a worker
-# for as long as the coefficient allows. All three are plain numbers of seconds.
-#
-# The budget is sized for a compile as well as a run. gremlins copies the module
-# into a directory per worker, and without -trimpath Go keys a compile on the
-# package's directory, so the first mutant on each worker recompiled every
-# package its test imports inside its own deadline. The script runs every go
-# command, and gremlins, under -trimpath, and runs the per-mutant command once
-# before gremlins starts, so a worker's copy finds everything compiled. Under
-# -trimpath a binary no longer records where the toolchain is installed, so the
-# script also exports GOROOT as `go env GOROOT` names it.
-#
-# A package that does not pass its own tests is refused rather than measured,
-# and so is one whose subtree does not, or whose per-mutant command fails.
-# Gremlins would otherwise run against a suite that already fails, where every
-# mutant is reported KILLED: a perfect score over a broken package.
-#
-# -count=1 is what makes the coefficient mean what it says. Gremlins multiplies
-# it by the elapsed time of its OWN coverage run, which Go's test cache answers
-# instantly for a package whose files have not changed, so a second invocation
-# would derive the budget from a fraction of a second and report a well-tested
-# package as entirely timed out. The script exports it in GOFLAGS beside
-# -trimpath.
+# gremlins and that first go test run in the background in a process group of
+# their own, so an INT or TERM (what `docker stop` sends) stops them within
+# seconds, rather than waiting behind a foreground child until the SIGKILL.
 MUTANT_BUDGET ?= 300
 MUTANT_BUDGET_FLOOR ?= 10
 MUTANT_DEADLINE_MAX ?= 3600
@@ -578,10 +549,17 @@ validate-http-stateless: ## Smoke-validate the stateless streamable HTTP transpo
 	./scripts/validate-http-stateless.sh $(MODE) $(PORT)
 
 # ─── Tools / Release ────────────────────────────────────────────────────────
-install-tools: ## Install golangci-lint, govulncheck and goreleaser
-	@echo "Installing static analysis tools..."
-	go install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@latest
-	go install golang.org/x/vuln/cmd/govulncheck@latest
+install-golangci-lint: ## Install golangci-lint at the version this Makefile pins
+	go install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@$(GOLANGCI_LINT_VERSION)
+
+# Built from the nested module, whose go.mod already pins golang.org/x/vuln for
+# the binary gate and which Dependabot updates, so the two never disagree on the
+# scanner. Only the scanner is pinned: the database it reads is always today's.
+install-govulncheck: ## Install govulncheck at the version cmd/audit_binary_vulns/go.mod pins
+	go -C $(VULNGATE_DIR) install golang.org/x/vuln/cmd/govulncheck
+
+install-tools: install-golangci-lint install-govulncheck ## Install golangci-lint, govulncheck and goreleaser
+	@echo "Installing the release tools..."
 	go install github.com/goreleaser/goreleaser/v2@latest
 	@echo "All tools installed."
 
@@ -711,7 +689,7 @@ sync-npm-version: ## Stamp VERSION into npm/libgen-mcp/package.json and its six 
 	@command -v node >/dev/null || { echo "ERROR: Node.js is required"; exit 1; }
 	node scripts/build-npm.mjs --sync-only --version "$(VERSION)"
 
-# Runs in a clean node:22 container so the check never installs anything on the
+# Runs in a clean node:26 container so the check never installs anything on the
 # host: structural checks on all seven packages, plus a real install and MCP
 # handshake for the container's native platform (linux-x64).
 validate-npm: ## Build and validate the npm packages in Docker (NPM_BINARIES=<dir>)
@@ -721,7 +699,7 @@ validate-npm: ## Build and validate the npm packages in Docker (NPM_BINARIES=<di
 	@# npm/libgen-mcp/package.json through the bind mount, so running as root would
 	@# leave a tracked manifest root-owned on the host. HOME must move with the uid
 	@# or npm has nowhere to put its cache.
-	docker run --rm --user "$$(id -u):$$(id -g)" -e HOME=/tmp -v "$(CURDIR):/work" -v "$(abspath $(NPM_BINARIES)):/binaries:ro" -w /work node:22 sh -euc 'node scripts/build-npm.mjs --binaries /binaries --version $(VERSION) && node scripts/validate-npm.mjs --packages npm/packages --main npm/libgen-mcp --version $(VERSION)'
+	docker run --rm --user "$$(id -u):$$(id -g)" -e HOME=/tmp -v "$(CURDIR):/work" -v "$(abspath $(NPM_BINARIES)):/binaries:ro" -w /work node:26 sh -euc 'node scripts/build-npm.mjs --binaries /binaries --version $(VERSION) && node scripts/validate-npm.mjs --packages npm/packages --main npm/libgen-mcp --version $(VERSION)'
 
 # Same validation without Docker, for the ephemeral CI runner — already
 # disposable, and the release job has no Docker-in-Docker to spare.
@@ -757,7 +735,7 @@ gen-pypi: ## Assemble the PyPI wheelhouse from release binaries (PYPI_BINARIES=<
 	@test -n "$(PYPI_BINARIES)" || { echo "ERROR: set PYPI_BINARIES=<dir of release binaries>"; exit 1; }
 	python3 scripts/build_pypi.py --binaries "$(PYPI_BINARIES)" --version "$(VERSION)"
 
-validate-pypi: ## Build and validate the wheels in a clean python:3.14-slim container (PYPI_BINARIES=<dir>)
+validate-pypi: ## Build and validate the wheels in a clean python:3.15-slim container (PYPI_BINARIES=<dir>)
 	@command -v docker >/dev/null || { echo "ERROR: Docker is required for isolated validation (or use validate-pypi-local)"; exit 1; }
 	@test -n "$(PYPI_BINARIES)" || { echo "ERROR: set PYPI_BINARIES=<dir of release binaries>"; exit 1; }
 	@# --user with a writable HOME, as validate-npm does: the container writes
@@ -765,7 +743,7 @@ validate-pypi: ## Build and validate the wheels in a clean python:3.14-slim cont
 	@# root-owned on the host.
 	docker run --rm --user "$$(id -u):$$(id -g)" -e HOME=/tmp \
 		-v "$(CURDIR):/work" -v "$(abspath $(PYPI_BINARIES)):/binaries:ro" \
-		-w /work python:3.14-slim sh -euc ' \
+		-w /work python:3.15-slim sh -euc ' \
 			python3 scripts/build_pypi.py --binaries /binaries --version $(VERSION) && \
 			python3 scripts/validate_pypi.py --wheels pypi/dist --version $(VERSION)'
 
@@ -801,7 +779,7 @@ NUGET_BINARIES ?=
 
 # Pinned by digest because dnx's behaviour is an SDK property, not a package
 # property: bump it deliberately, and re-run the validator when you do.
-NUGET_SDK_IMAGE = mcr.microsoft.com/dotnet/sdk:10.0@sha256:e1ffd2a92ae84c1291bc1b6887501f8af98e6331e7af6d4c8d37168c5e87a64c
+NUGET_SDK_IMAGE = mcr.microsoft.com/dotnet/sdk:10.0@sha256:20ea3ff66cb468380b277c332b64cf816a385e44179a11f43fbd9385de4b0f60
 
 gen-nuget: ## Assemble the NuGet packages from release binaries (NUGET_BINARIES=<dir>)
 	@command -v python3 >/dev/null || { echo "ERROR: Python 3 is required"; exit 1; }
@@ -848,7 +826,7 @@ publish-nuget: ## Assemble, validate and push the NuGet packages out of band (NU
 #
 # Bump it deliberately: read the changelog, run the target, and check the
 # published listing with a cache-buster afterwards.
-LOBEHUB_CLI_VERSION ?= 0.0.41
+LOBEHUB_CLI_VERSION ?= 0.4.4
 
 ## publish-lobehub: publish the current version to the LobeHub Marketplace.
 ## Reads lhm.plugin.json (version kept in sync by scripts/update-server-json-sha.sh

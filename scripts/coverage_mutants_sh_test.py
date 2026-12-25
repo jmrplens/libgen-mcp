@@ -1,31 +1,25 @@
 #!/usr/bin/env python3
 """Tests scripts/coverage-mutants.sh, the recipe behind `make coverage-mutants`.
 
-The script decides how long gremlins gives each mutant. gremlins multiplies
---timeout-coefficient by the wall time of its own coverage run, the
-`go test [-tags T] [-coverpkg P] -cover -coverprofile F ./<pkg>/...` it runs
-from the module root, so the coefficient is only right when the baseline the
-script derives it from measures that same run. The recipe it replaced read
-the duration off the last line of an untagged `go test`, so a package with
-no test file under the tags it was run with printed `[no test files]`, the
-parser found no duration on that line, and a 0.010 s fallback turned into a
-coefficient of 3001. A parsed duration was wrong too, being the test
-binary's own run time without the build.
+The script decides what gremlins cannot: that PKG is one package rather than a
+subtree, that some test could kill a mutant of it, that its suite passes under
+the very command gremlins runs against each mutant (a failing one reads as a
+kill), and between which two figures each mutant's deadline falls.
 
-It also decides which package's tests decide a verdict. gremlins resolves a
-`package main` outside a directory ending in "main" to the module root, so
-the script stages such a package into <dir>.mutants-main and runs it there.
+It used to decide two things more, which gremlins v0.10.2 decides itself. A
+`package main` was measured through a staged copy, since v0.6.0 ran the module
+root's tests for one, and the per-mutant deadline was a coefficient derived
+from a baseline timed here, since v0.6.0 had no floor under it. The cases that
+held those two are gone with them, and what stands in their place is that a
+`package main` is handed to gremlins where it is, and that the knobs reach
+gremlins as the bounds it now takes.
 
 These cases drive the real script against a stand-in `go` placed first on
-PATH, which answers the `go env`, `go list`, `go mod download` and `go test`
-calls from what each case configures, records every call, and records the
-gremlins run instead of starting it. What is asserted is what reaches
-gremlins: the tags every go command before it carries, the command the
-baseline times, the per-mutant command run once to warm the cache, the
--trimpath and GOROOT every command inherits, the coefficient derived from the
-printed base or the one the caller fixed, the ceiling on the deadline, the
-staged copy, and the refusals that stop a run whose figures would mean
-nothing.
+PATH, which answers the `go list`, `go mod download`, `go install` and
+`go test` calls from what each case configures, records every call, and records
+the gremlins run instead of starting it. What is asserted is what reaches
+gremlins and the gate before it, and the refusals that stop a run whose figures
+would mean nothing.
 
 Run with:
 
@@ -45,11 +39,7 @@ import unittest
 
 ROOT = os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
 SCRIPT = os.path.join(ROOT, "scripts", "coverage-mutants.sh")
-
-# Long enough that a baseline which really ran the stand-in's `go test` is
-# told apart from one that did not, and short enough that the whole file
-# stays in seconds: every successful case runs the baseline twice.
-SLEEP = 0.3
+GREMLINS = "github.com/go-gremlins/gremlins/cmd/gremlins@v0.10.2"
 
 # The script's own defaults. `make coverage-mutants` always passes all three,
 # as MUTANT_BUDGET, MUTANT_BUDGET_FLOOR and MUTANT_DEADLINE_MAX, so the
@@ -64,8 +54,8 @@ DEFAULT_CEILING = 3600
 # STUB_LOG. Its interpreter line is written in setUp, naming the interpreter
 # running these tests with -S: an `env python3` can land on a version manager's
 # shim, and site initialisation can import whatever .pth files an environment
-# carries, each costing most of a second that every go call would then pay and
-# the baseline would then time. The stand-in needs the standard library only.
+# carries, each costing most of a second that every go call would then pay.
+# The stand-in needs the standard library only.
 STUB_GO = r'''import json
 import os
 import signal
@@ -74,7 +64,6 @@ import time
 
 args = sys.argv[1:]
 env = os.environ
-GREMLINS = "github.com/go-gremlins/gremlins/cmd/gremlins@v0.6.0"
 
 
 def tags_of(argv):
@@ -127,23 +116,29 @@ def import_paths(pattern):
 
 def started():
     """Marks the long child as running, with its pid, and makes it ignore
-    SIGTERM when the case asks for a child that outlives the signal."""
+    SIGTERM when the case asks for a child that outlives the signal, or take
+    the seconds the case gives it to end when it is told to."""
     if env.get("STUB_IGNORE_TERM"):
         signal.signal(signal.SIGTERM, signal.SIG_IGN)
+    elif env.get("STUB_TERM_TAKES"):
+        def leave(signum, frame):
+            time.sleep(float(env["STUB_TERM_TAKES"]))
+            with open(env["STUB_STARTED"] + ".left", "w", encoding="utf-8") as fh:
+                fh.write("left")
+            sys.exit(130)
+        signal.signal(signal.SIGTERM, leave)
     with open(env["STUB_STARTED"], "w", encoding="utf-8") as fh:
         fh.write(str(os.getpid()))
 
 
-entry = {"argv": args, "cwd": os.getcwd(), "goflags": env.get("GOFLAGS", ""), "goroot": env.get("GOROOT")}
+entry = {"argv": args, "cwd": os.getcwd(), "goflags": env.get("GOFLAGS")}
 try:
     entry["stdout"] = os.readlink("/proc/self/fd/1")
 except OSError:
     entry["stdout"] = None
 
 status = 0
-if args == ["env", "GOROOT"]:
-    print(env.get("STUB_GOROOT", "/stub/goroot"))
-elif args[:2] == ["list", "-m"]:
+if args[:2] == ["list", "-m"]:
     print(render(args[args.index("-f") + 1], {"{{.Dir}}": env["STUB_ROOT"]}))
 elif args[:1] == ["list"] and args[args.index("-f") + 1] == "{{.ImportPath}}":
     # The -coverpkg resolution: every pattern after the template. An empty
@@ -161,13 +156,13 @@ elif args[:1] == ["list"] and args[args.index("-f") + 1] == "{{.Dir}}":
     for directory in package_dirs(args[-1]):
         print(directory)
 elif args[:1] == ["install"]:
-    # gremlins built into GOBIN: a wrapper that comes back here as the
-    # `go run` the script used to make, so every case reads its run the same
-    # way. It execs, so the process the script signals is this stand-in.
+    # gremlins built into GOBIN: a wrapper that comes back here as `run`, so
+    # every case reads gremlins' own arguments the same way. It execs, so the
+    # process the script signals is this stand-in.
     entry["gobin"] = env.get("GOBIN")
     wrapper = os.path.join(env["GOBIN"], "gremlins")
     with open(wrapper, "w", encoding="utf-8") as fh:
-        fh.write('#!/bin/sh\nexec "%s" run %s "$@"\n' % (os.path.abspath(sys.argv[0]), args[-1]))
+        fh.write('#!/bin/sh\nexec "%s" run "$@"\n' % os.path.abspath(sys.argv[0]))
     os.chmod(wrapper, 0o755)
 elif args[:1] == ["list"]:
     pkgdir = os.path.normpath(os.path.join(os.getcwd(), args[-1]))
@@ -206,26 +201,21 @@ elif args[:1] == ["test"]:
     if not tagged(args):
         print("?   \t%s\t[no test files]" % pattern)
     else:
-        with open(env["STUB_LOG"], encoding="utf-8") as fh:
-            run = 1 + sum(1 for line in fh if json.loads(line)["argv"][:1] == ["test"])
         if env.get("STUB_STARTED_ON") == "test":
             started()
         time.sleep(float(env.get("STUB_TEST_SLEEP", "0")))
-        if "-coverprofile" in args:
-            with open(args[args.index("-coverprofile") + 1], "w", encoding="utf-8") as fh:
-                fh.write("mode: set\n")
-        if env.get("STUB_TEST_FAIL_RUN") in (str(run), "all"):
+        if env.get("STUB_TEST_FAIL"):
             print("--- FAIL: TestPlanted (0.00s)")
             print("FAIL\t%s\t0.100s" % pattern)
             status = 1
         else:
-            print(env.get("STUB_TEST_LAST_LINE",
-                          "ok  \t%s\t0.912s\tcoverage: 71.4%% of statements" % pattern))
-elif args[:2] == ["run", GREMLINS]:
+            print("ok  \t%s\t0.912s" % pattern)
+elif args[:1] == ["run"]:
     entry["target_exists"] = os.path.isdir(os.path.join(os.getcwd(), args[-1]))
     if env.get("STUB_STARTED_ON") == "run":
         started()
     time.sleep(float(env.get("STUB_GREMLINS_SLEEP", "0")))
+    status = int(env.get("STUB_GREMLINS_STATUS", "0"))
 else:
     sys.stderr.write("stub go: unexpected call %r\n" % (args,))
     status = 2
@@ -235,40 +225,6 @@ with open(env["STUB_LOG"], "a", encoding="utf-8") as fh:
     fh.write(json.dumps(entry) + "\n")
 sys.exit(status)
 '''
-
-
-def expected_coefficient(budget, base, ceiling):
-    """The coefficient the script is meant to derive, recomputed from the
-    base it printed: the budget's multiple, between 8 and 6000, then held
-    under the ceiling's."""
-    coefficient = min(max(int(budget / base) + 1, 8), 6000)
-    return min(coefficient, int(ceiling / base))
-
-
-def comma_decimal_locale(scratch):
-    """A locale whose decimal separator is a comma, with the LOCPATH it needs:
-    an installed one when `locale -a` lists one, otherwise es_ES compiled into
-    scratch with localedef. None when neither is possible."""
-    if shutil.which("locale") is None:
-        return None
-    listed = subprocess.run(["locale", "-a"], capture_output=True, text=True, check=False).stdout
-    for name in listed.split():
-        probe = subprocess.run(["locale", "decimal_point"], capture_output=True, text=True, check=False,
-                               env=dict(os.environ, LC_ALL=name))
-        if probe.stdout.strip() == ",":
-            return name, None
-    localedef = shutil.which("localedef")
-    if localedef is None:
-        return None
-    locpath = os.path.join(scratch, "locales")
-    os.makedirs(locpath)
-    subprocess.run([localedef, "-i", "es_ES", "-f", "UTF-8", os.path.join(locpath, "es_ES.UTF-8")],
-                   capture_output=True, check=False)
-    probe = subprocess.run(["locale", "decimal_point"], capture_output=True, text=True, check=False,
-                           env=dict(os.environ, LC_ALL="es_ES.UTF-8", LOCPATH=locpath))
-    if probe.stdout.strip() == ",":
-        return "es_ES.UTF-8", locpath
-    return None
 
 
 class CoverageMutantsTest(unittest.TestCase):
@@ -290,27 +246,54 @@ class CoverageMutantsTest(unittest.TestCase):
             fh.write("#!" + sys.executable + " -S\n" + STUB_GO)
         os.chmod(stub, 0o755)
         self.log = os.path.join(self.scratch, "go.log")
+        self.tmp = os.path.join(self.scratch, "tmp")
+        os.makedirs(self.tmp)
 
-    def run_script(self, *args, flags="", env=None):
-        """Runs the script from the module root, the way make does, and
-        returns the finished process with the go calls it made."""
-        if os.path.exists(self.log):
-            os.remove(self.log)
-        open(self.log, "w", encoding="utf-8").close()
+    def environment(self, env):
         run_env = {k: v for k, v in os.environ.items()
                    if not k.startswith("GREMLINS_") and k != "GOFLAGS" and not k.startswith("STUB_")}
         run_env.update({
             "PATH": self.bin + os.pathsep + os.environ.get("PATH", ""),
+            "TMPDIR": self.tmp,
             "STUB_LOG": self.log,
             "STUB_ROOT": self.root,
-            "GREMLINS_FLAGS": flags,
         })
-        run_env.update(env or {})
-        proc = subprocess.run([SCRIPT, *args], cwd=self.root, env=run_env,
-                              capture_output=True, text=True, timeout=120, check=False)
+        run_env.update(env)
+        return run_env
+
+    def calls(self):
         with open(self.log, encoding="utf-8") as fh:
-            calls = [json.loads(line) for line in fh]
-        return proc, calls
+            return [json.loads(line) for line in fh]
+
+    def run_script(self, *args, flags="", env=None):
+        """Runs the script from the module root, the way make does, and
+        returns the finished process with the go calls it made."""
+        open(self.log, "w", encoding="utf-8").close()
+        proc = subprocess.run([SCRIPT, *args], cwd=self.root,
+                              env=self.environment(dict({"GREMLINS_FLAGS": flags}, **(env or {}))),
+                              capture_output=True, text=True, timeout=120, check=False)
+        self.assertEqual(os.listdir(self.tmp), [], "a temporary file was left behind")
+        return proc, self.calls()
+
+    def start_script(self, pkg, env):
+        """Starts the script and returns it with the pid of its long child,
+        once that child is running."""
+        open(self.log, "w", encoding="utf-8").close()
+        started = os.path.join(self.scratch, "started")
+        for leftover in (started, started + ".left"):
+            if os.path.exists(leftover):
+                os.remove(leftover)
+        proc = subprocess.Popen([SCRIPT, pkg], cwd=self.root,
+                                env=self.environment(dict(env, STUB_STARTED=started)),
+                                stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        deadline = time.monotonic() + 60
+        while time.monotonic() < deadline:
+            if os.path.exists(started) and os.path.getsize(started) > 0:
+                break
+            time.sleep(0.02)
+        self.assertTrue(os.path.exists(started), "the stand-in was never reached")
+        with open(started, encoding="utf-8") as fh:
+            return proc, int(fh.read())
 
     @staticmethod
     def of(calls, *prefix):
@@ -329,114 +312,71 @@ class CoverageMutantsTest(unittest.TestCase):
         return tags
 
     def gremlins(self, proc, calls):
+        """The words gremlins was given, after the stand-in's own `run`."""
         runs = self.of(calls, "run")
         self.assertEqual(len(runs), 1, proc.stdout + proc.stderr)
-        return runs[0]
-
-    @staticmethod
-    def baselines(calls):
-        """The coverage runs: the untimed gate and the timed one."""
-        return [c for c in calls if c["argv"][:1] == ["test"] and "-coverprofile" in c["argv"]]
-
-    @staticmethod
-    def warmups(calls):
-        """The runs of the command gremlins runs against each mutant."""
-        return [c for c in calls if c["argv"][:1] == ["test"] and "-coverprofile" not in c["argv"]]
-
-    def coefficient(self, proc, calls):
-        argv = self.gremlins(proc, calls)["argv"]
-        return int(argv[argv.index("--timeout-coefficient") + 1])
-
-    def printed_base(self, proc):
-        match = re.search(r"takes ([0-9]+\.[0-9]+)s", proc.stdout)
-        self.assertIsNotNone(match, proc.stdout + proc.stderr)
-        return float(match.group(1))
-
-    def printed_deadline(self, proc):
-        match = re.search(r"about ([0-9]+(?:\.[0-9]+)?)s per mutant", proc.stdout)
-        self.assertIsNotNone(match, proc.stdout + proc.stderr)
-        return float(match.group(1))
+        self.assertTrue(runs[0]["target_exists"], runs[0]["argv"])
+        return runs[0]["argv"][1:]
 
     def assert_refused_before_gremlins(self, proc, calls):
         self.assertEqual(proc.returncode, 1, proc.stdout + proc.stderr)
         self.assertEqual(self.of(calls, "run"), [], "gremlins was started")
 
-    def test_baseline_without_a_duration_on_its_last_line_is_timed_by_the_clock(self):
-        # A -cover run ends in a coverage figure, so the last field of its
-        # last line is "statements" and carries no duration at all. The other
-        # two lines carry a duration go test would report, far above and far
-        # below the clock's, so a script that read either figure off the
-        # summary line, or the larger of the two, prints a base outside
-        # [SLEEP, 42).
+    @staticmethod
+    def own_words(budget, ceiling):
+        """What the script passes gremlins before the caller's words."""
+        return ["unleash", "--workers", "4", "--timeout-coefficient", "8",
+                "--timeout-min=%ss" % budget, "--timeout-max=%ss" % ceiling]
+
+    def test_the_knobs_reach_gremlins_as_the_bounds_of_each_mutants_deadline(self):
+        # gremlins reads a duration with its unit, so a bare number of seconds
+        # would be refused, and it refuses a ceiling under the floor it is
+        # given, so a ceiling under the budget has to bring the budget down.
         cases = [
-            ("no duration", None),
-            ("a duration far above the clock's",
-             "ok  \t./internal/pkg/...\t42.000s\tcoverage: 71.4% of statements"),
-            ("a duration far below the clock's",
-             "ok  \t./internal/pkg/...\t0.001s\tcoverage: 71.4% of statements"),
+            ("the defaults", (), str(DEFAULT_BUDGET), str(DEFAULT_CEILING), []),
+            ("the ceiling defaults to an hour", ("30", "10"), "30", str(DEFAULT_CEILING), []),
+            ("all three", ("30", "10", "600"), "30", "600", []),
+            ("a fraction of a second", ("0.5", "0.25", "2.5"), "0.5", "2.5", []),
+            ("a budget under the floor", ("2", "10"), "10", str(DEFAULT_CEILING),
+             ["MUTANT_BUDGET=2s is under the 10s floor"]),
+            ("a ceiling under the floor", ("30", "10", "5"), "10", "10",
+             ["MUTANT_DEADLINE_MAX=5s is under the 10s floor", "10s ceiling (MUTANT_DEADLINE_MAX) is under the 30s budget"]),
+            ("a ceiling under the budget", ("300", "10", "60"), "60", "60",
+             ["60s ceiling (MUTANT_DEADLINE_MAX) is under the 300s budget"]),
         ]
-        for name, last_line in cases:
+        notices = ("MUTANT_BUDGET=", "MUTANT_DEADLINE_MAX=", "ceiling (MUTANT_DEADLINE_MAX) is under")
+        for name, knobs, budget, ceiling, says in cases:
             with self.subTest(name):
-                env = {"STUB_TEST_SLEEP": str(SLEEP)}
-                if last_line is not None:
-                    env["STUB_TEST_LAST_LINE"] = last_line
-                proc, calls = self.run_script("./internal/pkg", env=env)
+                proc, calls = self.run_script("./internal/pkg", *knobs)
                 self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
-                base = self.printed_base(proc)
-                self.assertGreaterEqual(base, SLEEP)
-                self.assertLess(base, 42)
-                coefficient = self.coefficient(proc, calls)
-                self.assertEqual(coefficient, expected_coefficient(DEFAULT_BUDGET, base, DEFAULT_CEILING))
-                # The budget is what each mutant gets, give or take one
-                # multiple of the base, rather than the multiple of it a
-                # misread base used to hand gremlins.
-                deadline = self.printed_deadline(proc)
-                self.assertAlmostEqual(deadline, base * coefficient, delta=0.1)
-                self.assertGreaterEqual(deadline, DEFAULT_BUDGET)
-                self.assertLessEqual(deadline, DEFAULT_BUDGET + base + 0.1)
+                self.assertEqual(self.gremlins(proc, calls),
+                                 self.own_words(budget, ceiling) + ["--exclude-files=/", "./internal/pkg"])
+                self.assertIn("at least %ss and at most %ss" % (budget, ceiling), proc.stdout)
+                for notice in says:
+                    self.assertIn(notice, proc.stdout)
+                self.assertEqual(sum(proc.stdout.count(n) for n in notices), len(says), proc.stdout)
 
-    def test_coefficient_is_never_under_eight(self):
-        # A budget of 2 s over a base of at least 0.25 s is a multiple of 8 or
-        # less, so the floor of 8 is what gives the package a real multiple
-        # of its own runtime, and the deadline lands above the budget.
-        proc, calls = self.run_script("./internal/pkg", "2", "1", env={"STUB_TEST_SLEEP": str(SLEEP)})
-        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
-        base = self.printed_base(proc)
-        self.assertGreaterEqual(base, 0.25)
-        coefficient = self.coefficient(proc, calls)
-        self.assertEqual(coefficient, 8)
-        self.assertEqual(coefficient, expected_coefficient(2, base, DEFAULT_CEILING))
-        deadline = self.printed_deadline(proc)
-        self.assertAlmostEqual(deadline, 8 * base, delta=0.1)
-        self.assertGreater(deadline, 2)
-
-    def test_coefficient_is_never_over_six_thousand(self):
-        # A 6000 s budget over a base under a second asks for a multiple past
-        # 6000, and a ceiling of 100000 s leaves room for all of it, so only
-        # the coefficient's own clamp holds it, and no ceiling is reported
-        # as having done so.
-        proc, calls = self.run_script("./internal/pkg", "6000", "1", "100000",
-                                      env={"STUB_TEST_SLEEP": str(SLEEP)})
-        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
-        base = self.printed_base(proc)
-        self.assertLess(base, 1)
-        self.assertEqual(self.coefficient(proc, calls), 6000)
-        self.assertEqual(expected_coefficient(6000, base, 100000), 6000)
-        self.assertNotIn("ceiling holds", proc.stdout)
-
-    def test_ceiling_past_what_awk_prints_as_an_integer_is_still_compared(self):
-        # Older mawk builds (1.3.4 20200120, the awk Debian 12 installs) print
-        # an integer past 2^31 in exponent form, so the ceiling's multiple has
-        # to be clamped before bash compares it: a ceiling of 1e9 s over a
-        # base of about 0.3 s is a multiple of about 3e9. The case tells the
-        # clamp from its absence only where the awk on PATH is such a build;
-        # gawk, BWK awk, busybox awk and current mawk print the integer.
-        proc, calls = self.run_script("./internal/pkg", "30", "1", "1000000000",
-                                      env={"STUB_TEST_SLEEP": str(SLEEP)})
-        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
-        self.assertNotIn("integer expression expected", proc.stderr)
-        self.assertEqual(self.coefficient(proc, calls),
-                         expected_coefficient(30, self.printed_base(proc), 1000000000))
+    def test_a_deadline_flag_of_the_callers_comes_last_and_is_announced(self):
+        # pflag takes the last of a repeated flag, so the caller's has to
+        # follow the script's, and a run that did not say so would print a
+        # deadline that is not in force.
+        cases = [
+            ("--timeout-coefficient 20", "--timeout-coefficient 20"),
+            ("--timeout_min=5m", "--timeout-min 5m"),
+            ("--timeout-max 1h --workers 2", "--timeout-max 1h"),
+            ("--timeout-min 5s --timeout-max 9s", "--timeout-min 5s --timeout-max 9s"),
+        ]
+        for flags, says in cases:
+            with self.subTest(flags=flags):
+                proc, calls = self.run_script("./internal/pkg", flags=flags)
+                self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+                self.assertEqual(self.gremlins(proc, calls),
+                                 self.own_words(DEFAULT_BUDGET, DEFAULT_CEILING) + ["--exclude-files=/"]
+                                 + flags.split() + ["./internal/pkg"])
+                self.assertIn("GREMLINS_FLAGS states %s, which gremlins uses" % says, proc.stdout)
+        with self.subTest("nothing is announced for a caller who states none"):
+            proc, _ = self.run_script("./internal/pkg", flags="--workers 2")
+            self.assertNotIn("GREMLINS_FLAGS states", proc.stdout)
 
     def test_knobs_that_are_not_seconds_are_refused(self):
         # awk reads the leading digits of anything and drops the rest, so a
@@ -458,8 +398,7 @@ class CoverageMutantsTest(unittest.TestCase):
 
     def test_makefile_passes_the_scripts_defaults(self):
         # make always passes the three knobs, so the script's own defaults
-        # never apply through it: the 300 s budget sized for a first compile
-        # as well as a run holds only as long as the Makefile says 300 too.
+        # never apply through it, and the two sets have to say the same.
         with open(os.path.join(ROOT, "Makefile"), encoding="utf-8") as fh:
             makefile = fh.read()
         for name, want in (("MUTANT_BUDGET", DEFAULT_BUDGET), ("MUTANT_BUDGET_FLOOR", DEFAULT_FLOOR),
@@ -476,7 +415,7 @@ class CoverageMutantsTest(unittest.TestCase):
         with self.subTest("gremlins is pinned in the script and nowhere in the Makefile"):
             self.assertNotIn("go-gremlins/gremlins", makefile)
             with open(SCRIPT, encoding="utf-8") as fh:
-                self.assertIn("github.com/go-gremlins/gremlins/cmd/gremlins@v0.6.0", fh.read())
+                self.assertIn(GREMLINS, fh.read())
 
     def test_build_tags_given_to_gremlins_reach_every_go_command_before_it(self):
         # Every spelling pflag reads a value for -t/--tags in, including a
@@ -495,31 +434,44 @@ class CoverageMutantsTest(unittest.TestCase):
             ("", {"GREMLINS_UNLEASH_TAGS": "e2e"}),
             ("--tags e2e", {"GREMLINS_UNLEASH_TAGS": "other"}),
             # pflag stops at `--`, so what follows it is no flag of gremlins'
-            # and must not reach the baseline as one.
+            # and must not reach the gate as one.
             ("--tags e2e -- -tother", {}),
         ]
         for flags, env in cases:
             with self.subTest(flags=flags, env=env):
                 # Every file behind the tag but one, so an untagged run finds
                 # no tests.
-                proc, calls = self.run_script("./internal/pkg", flags=flags, env=dict(
-                    env, STUB_NEEDS_TAG="e2e", STUB_TEST_SLEEP=str(SLEEP)))
+                proc, calls = self.run_script("./internal/pkg", flags=flags, env=dict(env, STUB_NEEDS_TAG="e2e"))
                 self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
                 lists = self.package_lists(calls)
                 self.assertTrue(lists)
-                for call in lists + self.of(calls, "test"):
+                gates = self.of(calls, "test")
+                self.assertEqual(len(gates), 1)
+                for call in lists + gates:
                     self.assertEqual(self.tags_of(call["argv"]), "e2e", call["argv"])
-                base = self.printed_base(proc)
-                self.assertGreaterEqual(base, SLEEP)
-                self.assertEqual(self.coefficient(proc, calls),
-                                 expected_coefficient(DEFAULT_BUDGET, base, DEFAULT_CEILING))
+
+    def test_a_flag_that_takes_a_value_does_not_leave_it_to_be_read_as_a_flag(self):
+        # The value of a flag this reading took for a switch would be read as
+        # the next word, so `--cache-salt -t` would set a build tag. Each flag
+        # that takes a value in v0.10.2 is given one that would do that.
+        with open(SCRIPT, encoding="utf-8") as fh:
+            listed = re.search(r"case \"\$name\" in\n\s+(tags \| .*?)\)\n", fh.read(), re.DOTALL)
+        self.assertIsNotNone(listed, "the script's list of value-taking flags was not found")
+        names = [n for n in re.split(r"[\s|\\]+", listed.group(1)) if n]
+        self.assertIn("compile-allowance", names)
+        for name in names:
+            if name in ("tags", "coverpkg", "exclude-files"):
+                continue
+            with self.subTest(name):
+                proc, calls = self.run_script("./internal/pkg", flags="--%s -tother" % name)
+                self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+                self.assertIsNone(self.tags_of(self.of(calls, "test")[0]["argv"]))
 
     def test_package_with_no_test_files_under_its_tags_is_refused(self):
         cases = [
             # Tests exist only behind a tag nobody passed.
             ("tagged tests, untagged run", "", {"STUB_NEEDS_TAG": "e2e"}, "no test files"),
-            # No tests at all: internal/version's shape, which the recipe
-            # this replaced handed a coefficient of 3001.
+            # No tests at all: internal/version's shape.
             ("no tests", "", {"STUB_TEST_FILES": "0 0"}, "no test files"),
             # One of the two that would let tests elsewhere measure it is not
             # enough: without --integration each mutant runs only this
@@ -556,8 +508,7 @@ class CoverageMutantsTest(unittest.TestCase):
                 self.assertNotIn("refusing", proc.stderr)
                 self.assertIn("measuring it through the module's other tests", proc.stdout)
                 self.gremlins(proc, calls)
-                for call in self.of(calls, "test"):
-                    self.assertEqual(call["argv"][-1], "./...")
+                self.assertEqual([c["argv"][-1] for c in self.of(calls, "test")], ["./..."])
         with self.subTest("the pattern is resolved from the root under the tags gremlins is given"):
             proc, calls = self.run_script("./internal/pkg", flags="--tags e2e -i --coverpkg ./internal/...",
                                           env={"STUB_TEST_FILES": "0 0"})
@@ -582,26 +533,19 @@ class CoverageMutantsTest(unittest.TestCase):
                 self.assertNotIn("measuring it through the module's other tests", proc.stdout)
                 self.assertIn("GREMLINS_FLAGS='-i --coverpkg <pattern>', a pattern that names it", proc.stderr)
 
-    def test_package_no_other_test_can_link_is_refused_whatever_coverpkg_says(self):
-        # A package main, and a package measured through a staged copy, are
-        # linked by no other package's test, and gremlins matches the staged
-        # copy's files by their own path, so no -coverpkg covers either and
-        # every mutant would be reported NOT COVERED.
-        cases = [
-            ("a package main", "./cmd/tool", {"STUB_PKG_NAME": "main"}),
-            ("a package staged for its directory's name", "./internal/pkg", {"STUB_PKG_NAME": "other"}),
-        ]
-        for name, pkg, env in cases:
-            for flags in ("-i --coverpkg " + pkg, "-i --coverpkg ./..."):
-                with self.subTest(name, flags=flags):
-                    proc, calls = self.run_script(pkg, flags=flags, env=dict(env, STUB_TEST_FILES="0 0"))
-                    self.assert_refused_before_gremlins(proc, calls)
-                    self.assertEqual(self.of(calls, "test"), [])
-                    self.assertIn("no other package's test can link", proc.stderr)
-                    self.assertNotIn("measuring it through the module's other tests", proc.stdout)
-                    self.assertNotIn("GREMLINS_FLAGS='-i --coverpkg", proc.stderr)
-                    self.assertIn("GREMLINS_FLAGS='--tags", proc.stderr)
-                    self.assertFalse(os.path.exists(os.path.join(self.root, pkg[2:] + ".mutants-" + env["STUB_PKG_NAME"])))
+    def test_a_package_main_without_tests_is_refused_whatever_coverpkg_says(self):
+        # No other package's test links a package main, so no -coverpkg covers
+        # it and every mutant would be reported NOT COVERED.
+        for flags in ("-i --coverpkg ./cmd/tool", "-i --coverpkg ./..."):
+            with self.subTest(flags=flags):
+                proc, calls = self.run_script("./cmd/tool", flags=flags,
+                                              env={"STUB_PKG_NAME": "main", "STUB_TEST_FILES": "0 0"})
+                self.assert_refused_before_gremlins(proc, calls)
+                self.assertEqual(self.of(calls, "test"), [])
+                self.assertIn("no other package's test can link", proc.stderr)
+                self.assertNotIn("measuring it through the module's other tests", proc.stdout)
+                self.assertNotIn("GREMLINS_FLAGS='-i --coverpkg", proc.stderr)
+                self.assertIn("GREMLINS_FLAGS='--tags", proc.stderr)
 
     def test_coverpkg_go_cannot_resolve_is_refused_as_such(self):
         # A -coverpkg with an empty entry is one go list refuses outright,
@@ -625,253 +569,91 @@ class CoverageMutantsTest(unittest.TestCase):
                 self.assertNotIn("no test files", proc.stdout + proc.stderr)
                 self.gremlins(proc, calls)
 
-    def test_ceiling_caps_the_coefficient_and_says_so(self):
-        # A floor of 1 keeps the ceilings small enough for a stub that
-        # sleeps half a second: 3 s leaves a multiple under 8 for any base
-        # between 0.375 s and 1.5 s, and 10 s one of at least 8 up to 1.25 s.
-        for ceiling, under_the_floor in (("3", True), ("10", False)):
-            with self.subTest(ceiling=ceiling):
-                proc, calls = self.run_script("./internal/pkg", "30", "1", ceiling,
-                                              env={"STUB_TEST_SLEEP": "0.5"})
+    def test_a_package_whose_directory_is_not_named_after_it_is_measured_where_it_is(self):
+        # gremlins v0.6.0 ran the module root's tests for a package main, so
+        # the script measured one through a copy whose directory ended in
+        # "main". v0.10.2 names the package by the mutated file's directory
+        # (internal/engine/engine.go, func pkgName), so nothing is written
+        # into the module any more.
+        for pkg, clause in (("./cmd/tool", "main"), ("./internal/pkg", "other")):
+            with self.subTest(pkg):
+                proc, calls = self.run_script(pkg, env={"STUB_PKG_NAME": clause})
                 self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
-                base = self.printed_base(proc)
-                coefficient = self.coefficient(proc, calls)
-                self.assertEqual(coefficient, int(int(ceiling) / base))
-                self.assertLess(coefficient, int(30 / base) + 1)
-                self.assertIn("%ss ceiling holds the coefficient at %d" % (ceiling, coefficient), proc.stdout)
-                self.assertEqual("under the floor of 8" in proc.stdout, under_the_floor, proc.stdout)
-                self.assertEqual(coefficient < 8, under_the_floor)
-                self.assertLessEqual(self.printed_deadline(proc), int(ceiling))
-                self.assertIn("ceiling %ss)" % ceiling, proc.stdout)
+                self.assertEqual(self.gremlins(proc, calls)[-1], pkg)
+                self.assertEqual([c["argv"][-1] for c in self.of(calls, "test")], [pkg])
+                self.assertEqual(sorted(os.listdir(os.path.dirname(os.path.join(self.root, pkg)))),
+                                 [os.path.basename(pkg)])
 
-    def test_ceiling_below_the_floor_is_raised_to_it_out_loud(self):
-        proc, calls = self.run_script("./internal/pkg", "30", "10", "5", env={"STUB_TEST_SLEEP": str(SLEEP)})
-        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
-        self.assertIn("MUTANT_DEADLINE_MAX=5s is under the 10s floor", proc.stdout)
-        self.assertIn("ceiling 10s)", proc.stdout)
-        base = self.printed_base(proc)
-        self.assertEqual(self.coefficient(proc, calls), expected_coefficient(30, base, 10))
-
-    def test_ceiling_defaults_to_an_hour_when_the_caller_passes_three_arguments(self):
-        for args, budget in ((("./internal/pkg", "30", "10"), 30), (("./internal/pkg",), DEFAULT_BUDGET)):
-            with self.subTest(args=args):
-                proc, calls = self.run_script(*args)
-                self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
-                self.assertIn("(budget %ds, ceiling %ds)" % (budget, DEFAULT_CEILING), proc.stdout)
-                self.assertEqual(self.coefficient(proc, calls),
-                                 expected_coefficient(budget, self.printed_base(proc), DEFAULT_CEILING))
-
-    def test_baseline_longer_than_half_the_ceiling_is_refused(self):
-        proc, calls = self.run_script("./internal/pkg", "30", "1", "1", env={"STUB_TEST_SLEEP": "0.6"})
-        self.assert_refused_before_gremlins(proc, calls)
-        self.assertIn("MUTANT_DEADLINE_MAX", proc.stderr)
-
-    def test_a_coefficient_the_caller_fixes_is_the_one_announced_and_passed(self):
-        # gremlins reads a --timeout-coefficient in GREMLINS_FLAGS in place of
-        # the derived one, so announcing the derived deadline would print one
-        # that was not in force. The script hands gremlins only the caller's,
-        # and announces it as gremlins reads it: 0 is gremlins' own default of
-        # 3. The budget and the ceiling bound only a derived coefficient, so a
-        # ceiling that could not hold two runs refuses nothing here.
+    def test_the_gate_is_the_command_gremlins_runs_against_each_mutant(self):
+        # gremlins reads a failing run of that command as a killed mutant, so
+        # the gate has to run it, under the same tags and over the same
+        # packages: the target alone, its subtree when the caller's own
+        # exclusion may leave a package below it to be mutated, and the whole
+        # module under --integration. A -coverpkg is no part of it.
+        pkg = "./internal/pkg"
         cases = [
-            ("--workers 2 --timeout-coefficient 20", (), 20),
-            ("--timeout-coefficient=20", (), 20),
-            ("--timeout_coefficient 20", (), 20),
-            ("--timeout-coefficient 5 --timeout-coefficient 40", (), 40),
-            ("--timeout-coefficient 0", (), 3),
-            ("--timeout-coefficient 20", ("30", "1", "1"), 20),
+            ("", {}, [], pkg),
+            ("--tags e2e", {}, ["-tags", "e2e"], pkg),
+            ("--coverpkg ./internal/...", {}, [], pkg),
+            ("-E x", {}, [], pkg + "/..."),
+            ("--exclude-files=x", {}, [], pkg + "/..."),
+            ("", {"GREMLINS_UNLEASH_EXCLUDE_FILES": "x"}, [], pkg + "/..."),
+            ("-i", {}, [], "./..."),
+            ("-di", {}, [], "./..."),
+            ("-i=false", {}, [], pkg),
+            ("-di=true", {}, [], "./..."),
+            ("-i -E x", {}, [], "./..."),
+            ("--integration", {}, [], "./..."),
+            ("--integration=true", {}, [], "./..."),
+            # v0.6.0 never honored the variable. v0.10.2 reads it as a bool,
+            # and a flag beats it.
+            ("", {"GREMLINS_UNLEASH_INTEGRATION": "true"}, [], "./..."),
+            ("", {"GREMLINS_UNLEASH_INTEGRATION": "0"}, [], pkg),
+            ("--integration=false", {"GREMLINS_UNLEASH_INTEGRATION": "true"}, [], pkg),
+            ("-i", {"GREMLINS_UNLEASH_INTEGRATION": "false"}, [], "./..."),
         ]
-        for flags, knobs, applied in cases:
-            with self.subTest(flags=flags, knobs=knobs):
-                proc, calls = self.run_script("./internal/pkg", *knobs, flags=flags,
-                                              env={"STUB_TEST_SLEEP": "0.6" if knobs else str(SLEEP)})
-                self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
-                base = self.printed_base(proc)
-                self.assertIn("GREMLINS_FLAGS fixes -timeout-coefficient %d: about" % applied, proc.stdout)
-                self.assertAlmostEqual(self.printed_deadline(proc), base * applied, delta=0.06)
-                self.assertIn("which neither the", proc.stdout)
-                self.assertNotIn("so -timeout-coefficient", proc.stdout)
-                self.assertNotIn("ceiling holds the coefficient", proc.stdout)
-                # The caller's words follow the script's four directly: no
-                # derived coefficient is passed beside theirs.
-                argv = self.gremlins(proc, calls)["argv"]
-                self.assertEqual(argv[2:6], ["unleash", "--invert-logical", "--workers", "4"])
-                self.assertEqual(argv[6:-1], flags.split() + ["--exclude-files=/"])
-                self.assertEqual(argv[-1], "./internal/pkg")
-        # A value the script cannot read the way pflag and gremlins do is
-        # refused before the suite runs, rather than announced wrong.
-        for flags in ("--timeout-coefficient 020", "--timeout-coefficient x", "--timeout-coefficient=",
-                      "--timeout-coefficient -3"):
-            with self.subTest(flags=flags):
-                proc, calls = self.run_script("./internal/pkg", flags=flags)
-                self.assert_refused_before_gremlins(proc, calls)
-                self.assertEqual(self.of(calls, "test"), [])
-                self.assertIn("is not a whole number written without a leading zero", proc.stderr)
-
-    def test_a_callers_own_exclusion_warms_every_package_below_the_target(self):
-        # The default exclusion keeps every mutant in the target, whose own
-        # `go test <package>` is what the warm-up runs. A caller who states
-        # their own --exclude-files may leave packages below it to be mutated,
-        # each run as its own `go test <subpackage>`, whose plain build the
-        # coverage runs never compile, so the warm-up covers the subtree.
-        cases = [
-            ("", {}, "./internal/pkg"),
-            ("-E x", {}, "./internal/pkg/..."),
-            ("--exclude-files=x", {}, "./internal/pkg/..."),
-            ("", {"GREMLINS_UNLEASH_EXCLUDE_FILES": "x"}, "./internal/pkg/..."),
-            ("-i -E x", {}, "./..."),
-        ]
-        for flags, env, each in cases:
+        for flags, env, tag_args, each in cases:
             with self.subTest(flags=flags, env=env):
-                proc, calls = self.run_script("./internal/pkg", flags=flags, env=env)
+                proc, calls = self.run_script(pkg, flags=flags, env=env)
                 self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
-                self.assertEqual([c["argv"][-1] for c in self.warmups(calls)], [each])
-        with self.subTest("a staged copy"):
-            proc, calls = self.run_script("./cmd/tool", flags="-E x", env={"STUB_PKG_NAME": "main"})
-            self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
-            warmups = self.warmups(calls)
-            self.assertEqual([c["argv"][-1] for c in warmups], ["./cmd/tool.mutants-main/..."])
-            self.assertTrue(warmups[0]["pattern_dir_exists"])
-
-    def test_baseline_runs_the_command_gremlins_multiplies(self):
-        # gremlins' coverage step, from the module root: go test [-tags T]
-        # [-coverpkg P] -cover -coverprofile F <scan>, where scan is the
-        # package's subtree, or the whole module under --integration. Between
-        # the gate and the timed run, the command gremlins runs against each
-        # mutant: go test [-tags T] -failfast <each>, where each is the package
-        # itself, or the whole module under --integration, and never carries
-        # the -coverpkg, which gremlins passes only to its coverage step.
-        pkg = "./internal/pkg/..."
-        tags = ["-tags", "e2e"]
-        cases = [
-            ("--tags e2e", {}, tags, [], pkg),
-            ("", {}, [], [], pkg),
-            ("--coverpkg ./internal/...", {}, [], ["-coverpkg", "./internal/..."], pkg),
-            ("", {"GREMLINS_UNLEASH_COVERPKG": "./..."}, [], ["-coverpkg", "./..."], pkg),
-            ("--tags e2e --coverpkg ./internal/...", {}, tags, ["-coverpkg", "./internal/..."], pkg),
-            ("-i", {}, [], [], "./..."),
-            ("-di", {}, [], [], "./..."),
-            ("-i=false", {}, [], [], pkg),
-            ("-di=true", {}, [], [], "./..."),
-            ("--integration", {}, [], [], "./..."),
-            ("--integration=true", {}, [], [], "./..."),
-            # gremlins v0.6.0 reads the variable back as a string and asserts
-            # a bool, so it never widens gremlins' run and must not widen the
-            # baseline's.
-            ("", {"GREMLINS_UNLEASH_INTEGRATION": "true"}, [], [], pkg),
-            ("--integration=false", {"GREMLINS_UNLEASH_INTEGRATION": "true"}, [], [], pkg),
-            ("-i", {"GREMLINS_UNLEASH_INTEGRATION": "false"}, [], [], "./..."),
-        ]
-        for flags, env, tag_args, cover_args, scan in cases:
-            with self.subTest(flags=flags, env=env):
-                proc, calls = self.run_script("./internal/pkg", flags=flags, env=env)
-                self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
-                self.assertEqual("GREMLINS_UNLEASH_INTEGRATION is set" in proc.stdout,
-                                 "GREMLINS_UNLEASH_INTEGRATION" in env, proc.stdout)
-                # The notice says what decided the run: that it is not an
-                # integration run only where no flag made it one.
-                self.assertEqual("so this is not an integration run" in proc.stdout,
-                                 "GREMLINS_UNLEASH_INTEGRATION" in env and scan != "./...", proc.stdout)
-                self.assertEqual("this is an integration run because GREMLINS_FLAGS asks for one" in proc.stdout,
-                                 "GREMLINS_UNLEASH_INTEGRATION" in env and scan == "./...", proc.stdout)
                 sequence = [c["argv"][0] for c in calls if c["argv"][:1] != ["list"]]
-                # The toolchain's root first, then downloads, the build of
-                # gremlins, the untimed gate, the per-mutant command, and the
-                # timed run, which finds the cache as warm as gremlins' own
-                # coverage run will.
-                self.assertEqual(sequence, ["env", "mod", "install", "test", "test", "test", "run"])
+                self.assertEqual(sequence, ["mod", "install", "test", "run"])
                 install = self.of(calls, "install")[0]
-                self.assertEqual(install["argv"], ["install", "github.com/go-gremlins/gremlins/cmd/gremlins@v0.6.0"])
-                self.assertFalse(os.path.exists(install["gobin"]), "the directory gremlins was built into was left behind")
-                mod = self.of(calls, "mod", "download")[0]
-                self.assertEqual(mod["cwd"], self.root)
-                tests = self.of(calls, "test")
-                baselines = self.baselines(calls)
-                self.assertEqual([tests[0], tests[2]], baselines)
-                for call in baselines:
-                    argv = call["argv"]
-                    profile = argv[argv.index("-coverprofile") + 1]
-                    self.assertEqual(argv, ["test", "-count=1"] + tag_args + cover_args + [
-                        "-cover", "-coverprofile", profile, scan])
-                    self.assertEqual(call["cwd"], self.root)
-                    self.assertFalse(os.path.exists(profile), "the baseline's profile was left behind")
-                    if call["stdout"] is not None:
-                        self.assertFalse(os.path.exists(call["stdout"]), "the baseline's output was left behind")
-                self.assertEqual(baselines[0]["argv"], baselines[1]["argv"])
-                each = "./..." if scan == "./..." else "./internal/pkg"
-                self.assertEqual([c["argv"] for c in self.warmups(calls)],
-                                 [["test", "-count=1"] + tag_args + ["-failfast", each]])
-                self.assertEqual(tests[1]["cwd"], self.root)
-        # gremlins scans ./... when it is pointed at the module root itself,
-        # and runs each mutant against the module's root package.
+                self.assertEqual(install["argv"], ["install", GREMLINS])
+                self.assertFalse(os.path.exists(install["gobin"]),
+                                 "the directory gremlins was built into was left behind")
+                self.assertEqual(self.of(calls, "mod", "download")[0]["cwd"], self.root)
+                gate = self.of(calls, "test")[0]
+                self.assertEqual(gate["argv"], ["test", "-count=1", "-vet=off"] + tag_args + ["-failfast", each])
+                self.assertEqual(gate["cwd"], self.root)
         with self.subTest("the module root"):
             proc, calls = self.run_script(".")
             self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
-            baselines = self.baselines(calls)
-            self.assertEqual(len(baselines), 2)
-            for call in baselines:
-                self.assertEqual(call["argv"][-1], "./...")
-            self.assertEqual([c["argv"][-1] for c in self.warmups(calls)], ["."])
+            self.assertEqual([c["argv"][-1] for c in self.of(calls, "test")], ["."])
+        with self.subTest("the module root under the caller's own exclusion"):
+            proc, calls = self.run_script(".", flags="-E x")
+            self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+            self.assertEqual([c["argv"][-1] for c in self.of(calls, "test")], ["./..."])
         # go list prints native paths, so on Windows the package directory
         # carries backslashes below the root, and the pattern must still be
-        # the package's subtree written with slashes.
+        # the package written with slashes.
         with self.subTest("a package directory with backslashes"):
-            proc, calls = self.run_script("./internal/pkg", env={"STUB_DIR_SEPARATOR": "\\"})
+            proc, calls = self.run_script(pkg, env={"STUB_DIR_SEPARATOR": "\\"})
             self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
-            tests = self.of(calls, "test")
-            self.assertEqual(len(tests), 3)
-            self.assertEqual([c["argv"][-1] for c in tests], [pkg, "./internal/pkg", pkg])
-            for call in tests:
-                self.assertTrue(call["pattern_dir_exists"], call["argv"])
-        # A staged package on Windows: the copy is made beside a directory go
-        # listed with backslashes, and gremlins is handed its module-relative
-        # target rather than the native path a slash-only strip would leave.
-        with self.subTest("a staged package directory with backslashes"):
-            proc, calls = self.run_script("./internal/pkg", env={"STUB_DIR_SEPARATOR": "\\",
-                                                                  "STUB_PKG_NAME": "main"})
-            self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
-            tests = self.of(calls, "test")
-            self.assertEqual(len(tests), 3)
-            staged = "./internal/pkg.mutants-main"
-            self.assertEqual([c["argv"][-1] for c in tests], [staged + "/...", staged, staged + "/..."])
-            for call in tests:
-                self.assertTrue(call["pattern_dir_exists"], call["argv"])
-            self.assertEqual(self.gremlins(proc, calls)["argv"][-1], staged)
-            self.assertFalse(os.path.exists(os.path.join(self.root, "internal", "pkg.mutants-main")))
+            gate = self.of(calls, "test")[0]
+            self.assertEqual(gate["argv"][-1], pkg)
+            self.assertTrue(gate["pattern_dir_exists"], gate["argv"])
 
-    def test_package_main_is_measured_through_a_staged_copy_whose_name_ends_in_main(self):
-        # gremlins resolves the package whose tests decide a verdict by the
-        # last directory whose name ends in the package clause's name, and
-        # falls back to the module root when none does. For cmd/tool that
-        # is the root, whose tests say nothing about cmd/tool, so the copy
-        # gremlins is pointed at has to end in "main", and a package whose
-        # directory already ends in its name is run where it is.
-        proc, calls = self.run_script("./cmd/tool", env={"STUB_PKG_NAME": "main"})
-        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
-        target = self.gremlins(proc, calls)["argv"][-1]
-        self.assertEqual(target, "./cmd/tool.mutants-main")
-        self.assertTrue(target.endswith("main"))
-        self.assertTrue(self.gremlins(proc, calls)["target_exists"], "gremlins ran before the copy was staged")
-        self.assertIn("measuring a staged copy at cmd/tool.mutants-main", proc.stdout)
-        self.assertFalse(os.path.exists(os.path.join(self.root, "cmd", "tool.mutants-main")))
-        with self.subTest("a package whose directory ends in its name is run where it is"):
-            proc, calls = self.run_script("./internal/pkg")
-            self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
-            self.assertEqual(self.gremlins(proc, calls)["argv"][-1], "./internal/pkg")
-            self.assertNotIn("staged copy", proc.stdout)
-        with self.subTest("a copy left behind by a killed run is refused, not overwritten"):
-            leftover = os.path.join(self.root, "cmd", "tool.mutants-main")
-            os.makedirs(leftover)
-            marker = os.path.join(leftover, "kept")
-            open(marker, "w", encoding="utf-8").close()
-            proc, calls = self.run_script("./cmd/tool", env={"STUB_PKG_NAME": "main"})
-            self.assert_refused_before_gremlins(proc, calls)
-            self.assertIn("cmd/tool.mutants-main is already there", proc.stderr)
-            self.assertIn("remove it with: rm -rf '%s'" % leftover, proc.stderr)
-            self.assertTrue(os.path.exists(marker), "the script removed a directory it did not create")
-        with self.subTest("a leftover copy is ignored by git"):
-            with open(os.path.join(ROOT, ".gitignore"), encoding="utf-8") as fh:
-                self.assertIn("*.mutants-*/", fh.read().splitlines())
+    def test_the_callers_goflags_are_left_alone(self):
+        # -trimpath and a GOROOT used to be exported for the sake of the
+        # copies of the module v0.6.0 ran its mutants in. v0.10.2 runs them in
+        # the module, and -trimpath makes a test that finds its files through
+        # runtime.Caller fail, so neither is set any more.
+        for goflags in (None, "-mod=mod"):
+            with self.subTest(goflags=goflags):
+                proc, calls = self.run_script("./internal/pkg", env={} if goflags is None else {"GOFLAGS": goflags})
+                self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+                self.assertEqual({c["goflags"] for c in calls}, {goflags})
 
     def test_a_pattern_matching_several_packages_is_refused_by_name(self):
         # PKG is read as one package; a pattern that lists several used to be
@@ -886,48 +668,33 @@ class CoverageMutantsTest(unittest.TestCase):
         self.assertIn("./internal/... matches 2 packages, and this recipe measures one package at a time",
                       proc.stderr)
 
-    def test_a_signal_stops_a_child_that_ignores_it_and_removes_the_staged_copy(self):
-        # bash runs no trap while it waits on a foreground child, so a
-        # SIGTERM during gremlins waited for the whole run, and the SIGKILL
-        # `docker stop` sends ten seconds later left the staged copy behind.
-        # The child here ignores SIGTERM and would sleep for a minute: the
-        # script has to end within seconds, remove the copy, and leave the
-        # child dead rather than orphaned.
-        for during in ("test", "run"):
-            with self.subTest(during=during):
-                open(self.log, "w", encoding="utf-8").close()
-                started = os.path.join(self.scratch, "started")
-                if os.path.exists(started):
-                    os.remove(started)
-                run_env = {k: v for k, v in os.environ.items()
-                           if not k.startswith("GREMLINS_") and k != "GOFLAGS" and not k.startswith("STUB_")}
-                run_env.update({
-                    "PATH": self.bin + os.pathsep + os.environ.get("PATH", ""),
-                    "STUB_LOG": self.log,
-                    "STUB_ROOT": self.root,
-                    "STUB_PKG_NAME": "main",
-                    "STUB_STARTED": started,
+    def test_a_signal_ends_the_run_and_its_child_within_seconds(self):
+        # bash runs no trap while it waits on a foreground child, so a SIGTERM
+        # during gremlins would wait for the whole run. The child here ignores
+        # SIGTERM and would sleep for a minute: the script has to end inside
+        # the ten seconds `docker stop` allows, and leave the child dead
+        # rather than orphaned.
+        cases = [
+            ("SIGTERM during the gate", signal.SIGTERM, "test", 143),
+            ("SIGTERM during gremlins", signal.SIGTERM, "run", 143),
+            ("SIGINT during gremlins", signal.SIGINT, "run", 130),
+        ]
+        for name, signum, during, status in cases:
+            with self.subTest(name):
+                proc, pid = self.start_script("./internal/pkg", {
                     "STUB_STARTED_ON": during,
                     "STUB_IGNORE_TERM": "1",
                     "STUB_TEST_SLEEP" if during == "test" else "STUB_GREMLINS_SLEEP": "60",
                 })
-                proc = subprocess.Popen([SCRIPT, "./cmd/tool"], cwd=self.root, env=run_env,
-                                        stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
-                deadline = time.monotonic() + 60
-                while time.monotonic() < deadline:
-                    if os.path.exists(started) and os.path.getsize(started) > 0:
-                        break
-                    time.sleep(0.02)
-                with open(started, encoding="utf-8") as fh:
-                    pid = int(fh.read())
-                staged = os.path.join(self.root, "cmd", "tool.mutants-main")
-                self.assertTrue(os.path.isdir(staged))
                 sent = time.monotonic()
-                proc.send_signal(signal.SIGTERM)
-                out, err = proc.communicate(timeout=20)
-                self.assertLess(time.monotonic() - sent, 6, "the script waited on its child")
-                self.assertEqual(proc.returncode, 143, out + err)
-                self.assertFalse(os.path.exists(staged), "the staged copy was left behind")
+                proc.send_signal(signum)
+                out, err = proc.communicate(timeout=30)
+                self.assertLess(time.monotonic() - sent, 9, "the script waited on its child")
+                self.assertEqual(proc.returncode, status, out + err)
+                self.assertEqual(os.listdir(self.tmp), [], "a temporary file was left behind")
+                # The stand-in logs a call when it finishes, so neither the
+                # child nor anything after it may be there.
+                self.assertEqual(self.of(self.calls(), "run"), [], "gremlins ran to completion after the signal")
                 gone = time.monotonic() + 3
                 while time.monotonic() < gone:
                     try:
@@ -938,141 +705,38 @@ class CoverageMutantsTest(unittest.TestCase):
                 with self.assertRaises(ProcessLookupError, msg="the child outlived the script"):
                     os.kill(pid, 0)
 
-    def test_staged_package_main_baseline_carries_the_tags_and_is_removed(self):
-        staged = "./cmd/tool.mutants-main"
-        proc, calls = self.run_script("./cmd/tool", flags="--tags e2e", env={
-            "STUB_PKG_NAME": "main", "STUB_NEEDS_TAG": "e2e", "STUB_TEST_SLEEP": str(SLEEP)})
-        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
-        tests = self.of(calls, "test")
-        self.assertEqual(len(tests), 3)
-        # The copy is what gremlins runs each mutant against, so it is the
-        # copy the per-mutant command warms, not the original.
-        self.assertEqual([c["argv"][-1] for c in tests], [staged + "/...", staged, staged + "/..."])
-        for call in tests:
-            self.assertEqual(self.tags_of(call["argv"]), "e2e")
-            self.assertTrue(call["pattern_dir_exists"], "the baseline ran before the copy was staged")
-        self.assertEqual(self.gremlins(proc, calls)["argv"][-1], staged)
-        self.assertFalse(os.path.exists(os.path.join(self.root, "cmd", "tool.mutants-main")))
-        self.assertGreaterEqual(self.printed_base(proc), SLEEP)
+    def test_gremlins_is_given_time_to_stop_its_own_tests(self):
+        # gremlins runs each go test in a process group of its own and stops
+        # them itself on SIGTERM, so killing it before it has done so would
+        # orphan them. The stand-in takes three seconds to leave.
+        proc, _ = self.start_script("./internal/pkg", {
+            "STUB_STARTED_ON": "run", "STUB_TERM_TAKES": "3", "STUB_GREMLINS_SLEEP": "60"})
+        proc.send_signal(signal.SIGTERM)
+        out, err = proc.communicate(timeout=30)
+        self.assertEqual(proc.returncode, 143, out + err)
+        self.assertTrue(os.path.exists(os.path.join(self.scratch, "started.left")),
+                        "gremlins was killed before it could stop its tests")
 
-    def test_an_interrupt_ends_the_run_and_removes_the_staged_copy(self):
-        # A cleanup that is also the INT and TERM handler returns to the
-        # script, which would carry on against the copy it had just removed:
-        # a signal during the baseline would go on to start gremlins on a
-        # directory that was gone, and one during gremlins would let the run
-        # exit 0. A signal sent to the script alone is what tells a returning
-        # handler from one that ends the run, since the child, in a process
-        # group of its own, does not receive it from the sender.
+    def test_gremlins_own_status_is_the_scripts(self):
+        # A threshold of the caller's that is not met is a failed run.
+        proc, calls = self.run_script("./internal/pkg", env={"STUB_GREMLINS_STATUS": "10"})
+        self.gremlins(proc, calls)
+        self.assertEqual(proc.returncode, 10, proc.stdout + proc.stderr)
+
+    def test_a_suite_that_fails_is_refused_with_the_command_that_failed(self):
         cases = [
-            ("SIGTERM during the baseline", signal.SIGTERM, "test", 143),
-            ("SIGINT during gremlins", signal.SIGINT, "run", 130),
+            ("", "go test -vet=off -failfast ./internal/pkg,"),
+            ("--tags e2e -i", "go test -vet=off -tags e2e -failfast ./...,"),
         ]
-        staged = os.path.join(self.root, "cmd", "tool.mutants-main")
-        for name, signum, during, status in cases:
-            with self.subTest(name):
-                open(self.log, "w", encoding="utf-8").close()
-                started = os.path.join(self.scratch, "started")
-                if os.path.exists(started):
-                    os.remove(started)
-                run_env = {k: v for k, v in os.environ.items()
-                           if not k.startswith("GREMLINS_") and k != "GOFLAGS" and not k.startswith("STUB_")}
-                run_env.update({
-                    "PATH": self.bin + os.pathsep + os.environ.get("PATH", ""),
-                    "STUB_LOG": self.log,
-                    "STUB_ROOT": self.root,
-                    "STUB_PKG_NAME": "main",
-                    "STUB_STARTED": started,
-                    "STUB_STARTED_ON": during,
-                    "STUB_TEST_SLEEP" if during == "test" else "STUB_GREMLINS_SLEEP": "1",
-                })
-                proc = subprocess.Popen([SCRIPT, "./cmd/tool"], cwd=self.root, env=run_env,
-                                        stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
-                deadline = time.monotonic() + 60
-                while not os.path.exists(started) and time.monotonic() < deadline:
-                    time.sleep(0.02)
-                self.assertTrue(os.path.exists(started), "the stand-in was never reached")
-                self.assertTrue(os.path.isdir(staged))
-                proc.send_signal(signum)
-                out, err = proc.communicate(timeout=60)
-                self.assertEqual(proc.returncode, status, out + err)
-                self.assertFalse(os.path.exists(staged), "the staged copy was left behind")
-                with open(self.log, encoding="utf-8") as fh:
-                    calls = [json.loads(line) for line in fh]
-                # The stand-in logs a call when it finishes, and the handler
-                # stops the child rather than waiting for it, so neither a
-                # gremlins run nor the interrupted go test finished.
-                self.assertEqual(self.of(calls, "run"), [], "gremlins ran to completion after the signal")
-                if during == "test":
-                    self.assertEqual(self.of(calls, "test"), [], "the baseline ran to completion after the signal")
-
-    @staticmethod
-    def trimpath_hint(proc):
-        """The one line of the refusal that offers a command to reproduce it."""
-        lines = [line for line in proc.stderr.splitlines()
-                 if line.startswith("gremlins: every go command here runs under -trimpath")]
-        return lines[0] if len(lines) == 1 else None
-
-    def test_failing_baseline_is_refused(self):
-        # The hint names -trimpath only where the suite failed in a run this
-        # script compiled, and names the command that reproduces it: the
-        # GOROOT and GOFLAGS the script ran under, and the pattern.
-        trimpath = "every go command here runs under -trimpath, which hands"
-        run_as = "GOROOT=/stub/goroot GOFLAGS='-trimpath -count=1' go test "
-        cases = [
-            ("the first run fails", "1", "does not pass its own tests",
-             run_as + "./internal/pkg/..., run from the module root, shows"),
-            # gremlins reads a failing run of its per-mutant command as a
-            # killed mutant, and a suite can pass under -cover and fail
-            # without it.
-            ("the per-mutant command fails", "2",
-             "fails go test -failfast ./internal/pkg, the command gremlins runs against each mutant",
-             run_as + "./internal/pkg, run from the module root, shows"),
-            # A suite that passes once and fails the next time decides
-            # nothing: a mutant's verdict would be a coin toss.
-            ("the timed run fails", "3", "failed them on the timed run", None),
-        ]
-        for name, run, says, hint in cases:
-            with self.subTest(name):
-                proc, calls = self.run_script("./internal/pkg", env={"STUB_TEST_FAIL_RUN": run})
+        for flags, command in cases:
+            with self.subTest(flags=flags):
+                proc, calls = self.run_script("./internal/pkg", flags=flags, env={"STUB_TEST_FAIL": "1"})
                 self.assert_refused_before_gremlins(proc, calls)
-                self.assertIn(says, proc.stderr)
+                self.assertIn("does not pass its own tests", proc.stderr)
                 self.assertIn("--- FAIL: TestPlanted", proc.stderr)
-                self.assertEqual(len(self.of(calls, "test")), int(run), "a run went on after the one that failed")
-                self.assertEqual(trimpath in proc.stderr, hint is not None, proc.stderr)
-                if hint is not None:
-                    self.assertIn(hint, proc.stderr)
-        # A staged copy that fails where it was staged is refused with a
-        # reason of its own, since the verdicts would be about the staging,
-        # and the copy is removed all the same.
-        with self.subTest("the staged copy fails"):
-            proc, calls = self.run_script("./cmd/tool", env={"STUB_PKG_NAME": "main", "STUB_TEST_FAIL_RUN": "1"})
-            self.assert_refused_before_gremlins(proc, calls)
-            self.assertIn("the staged copy of ./cmd/tool does not pass its own tests there", proc.stderr)
-            self.assertIn("--- FAIL: TestPlanted", proc.stderr)
-            self.assertIn(trimpath, proc.stderr)
-            self.assertFalse(os.path.exists(os.path.join(self.root, "cmd", "tool.mutants-main")))
-        # The command offered to reproduce a failure is the one the script
-        # ran: the caller's GOFLAGS in front of its own, the toolchain root,
-        # the tags, and the package where it is. A staged copy is gone by the
-        # time anyone reads the hint, so the hint never names it.
-        with self.subTest("the hint carries the tags, GOROOT and GOFLAGS, and names the original package"):
-            proc, calls = self.run_script("./cmd/tool", flags="--tags e2e", env={
-                "STUB_PKG_NAME": "main", "STUB_NEEDS_TAG": "e2e", "STUB_TEST_FAIL_RUN": "1",
-                "STUB_GOROOT": "/toolchain/root", "GOFLAGS": "-mod=mod"})
-            self.assert_refused_before_gremlins(proc, calls)
-            self.assertEqual(
-                self.trimpath_hint(proc),
-                "gremlins: every go command here runs under -trimpath, which hands a test"
-                " that locates files through runtime.Caller a module-relative path;"
-                " GOROOT=/toolchain/root GOFLAGS='-mod=mod -trimpath -count=1' go test -tags e2e"
-                " ./cmd/tool/..., run from the module root, shows whether that is the cause")
-        with self.subTest("the per-mutant hint of a staged copy names the original package"):
-            proc, calls = self.run_script("./cmd/tool", env={"STUB_PKG_NAME": "main", "STUB_TEST_FAIL_RUN": "2"})
-            self.assert_refused_before_gremlins(proc, calls)
-            self.assertIn("fails go test -failfast ./cmd/tool.mutants-main,", proc.stderr)
-            self.assertIn(run_as + "./cmd/tool, run from the module root", self.trimpath_hint(proc))
+                self.assertIn("the command that failed is " + command, proc.stderr)
 
-    def test_gremlins_runs_under_count_1_with_invert_logical_and_the_default_exclusion(self):
+    def test_a_package_is_measured_without_its_subtree_unless_the_caller_excludes(self):
         cases = [
             ("", {}, True),
             ("-E x", {}, False),
@@ -1100,71 +764,19 @@ class CoverageMutantsTest(unittest.TestCase):
             with self.subTest(flags=flags, env=env):
                 proc, calls = self.run_script("./internal/pkg", flags=flags, env=env)
                 self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
-                run = self.gremlins(proc, calls)
-                self.assertIn("-count=1", run["goflags"].split())
-                self.assertIn("-trimpath", run["goflags"].split())
-                argv = run["argv"]
-                self.assertEqual(argv[2:6], ["unleash", "--invert-logical", "--workers", "4"])
-                self.assertEqual(argv[-1], "./internal/pkg")
-                self.assertEqual("--exclude-files=/" in argv, default, argv)
-                if flags:
-                    self.assertEqual(argv[8:-1][:len(flags.split())], flags.split())
-
-    def test_every_go_command_runs_under_trimpath_with_the_toolchains_root(self):
-        # gremlins copies the module into a directory per worker, and without
-        # -trimpath the package's directory is part of every compile key, so
-        # nothing compiled here would be of use to a worker. The flag has to
-        # reach every go test here as well as gremlins, or the cache the
-        # per-mutant command leaves is keyed on the wrong flags; the caller's
-        # own GOFLAGS stay in front of it. -trimpath also erases the toolchain
-        # root a test binary falls back to, so GOROOT carries the one
-        # `go env GOROOT` names to everything after it.
-        cases = [
-            ("no GOFLAGS of the caller's", {}, []),
-            ("the caller's GOFLAGS", {"GOFLAGS": "-mod=mod"}, ["-mod=mod"]),
-        ]
-        for name, env, kept in cases:
-            with self.subTest(name):
-                proc, calls = self.run_script("./internal/pkg", env=dict(env, STUB_GOROOT="/toolchain/root"))
-                self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
-                self.assertEqual(calls[0]["argv"], ["env", "GOROOT"], "the root was not the first thing asked")
-                later = calls[1:]
-                self.assertEqual(len(self.of(later, "test")), 3)
-                self.assertEqual(len(self.of(later, "run")), 1)
-                for call in later:
-                    self.assertEqual(call["goflags"].split(), kept + ["-trimpath", "-count=1"], call["argv"])
-                    self.assertEqual(call["goroot"], "/toolchain/root", call["argv"])
+                self.assertEqual(self.gremlins(proc, calls),
+                                 self.own_words(DEFAULT_BUDGET, DEFAULT_CEILING)
+                                 + (["--exclude-files=/"] if default else []) + flags.split() + ["./internal/pkg"])
 
     def test_flags_the_script_cannot_read_are_refused(self):
         # A flag this reading does not know could be hiding a -t whose value
-        # the baseline would then not see.
+        # the gate would then not see.
         for flags, says in (("-x", "-x"), ("--tags", "--tags"), ("-dt", "-dt")):
             with self.subTest(flags=flags):
                 proc, calls = self.run_script("./internal/pkg", flags=flags)
                 self.assert_refused_before_gremlins(proc, calls)
                 self.assertEqual(self.of(calls, "test"), [])
                 self.assertIn("cannot read %s" % says, proc.stderr)
-
-    def test_comma_decimal_locale_leaves_the_reading_intact(self):
-        # bash formats `time` with the locale's decimal separator. Under such
-        # a locale the base would read 0,940, which the script's
-        # positive-number check refuses, so every run would stop; without
-        # the check awk would read it as 0, the coefficient and the ceiling's
-        # cap would both hit the 6000 clamp and the ceiling would bound
-        # nothing, and gawk would fail on the division outright.
-        found = comma_decimal_locale(self.scratch)
-        if found is None:
-            self.skipTest("no comma-decimal locale is installed and none could be compiled")
-        name, locpath = found
-        env = {"LC_ALL": name, "LANG": name, "STUB_TEST_SLEEP": str(SLEEP)}
-        if locpath:
-            env["LOCPATH"] = locpath
-        proc, calls = self.run_script("./internal/pkg", env=env)
-        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
-        base = self.printed_base(proc)
-        self.assertGreaterEqual(base, SLEEP)
-        self.assertEqual(self.coefficient(proc, calls),
-                         expected_coefficient(DEFAULT_BUDGET, base, DEFAULT_CEILING))
 
     def test_script_passes_shellcheck(self):
         shellcheck = shutil.which("shellcheck")

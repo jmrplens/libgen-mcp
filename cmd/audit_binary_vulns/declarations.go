@@ -17,7 +17,7 @@ import (
 // the binary is what every scanner reports, and a fixed release, even on an
 // older minor line, is an upgrade to make rather than an entry to write.
 // GO-2026-6443 against google.golang.org/grpc was handled that way, by taking
-// v1.83.2 instead of keeping v1.84.0, which no fixed release covers.
+// v1.83.2 instead of keeping v1.84.0, until a fixed release past it existed.
 const (
 	// categoryNotLinked accepts an advisory against a module the binaries
 	// link when none of the packages it names is linked: what a scanner reads
@@ -52,22 +52,12 @@ type declaration struct {
 // that is right, keyed by the advisory's id and the module it was found in,
 // separated by one space: "GO-2026-5932 golang.org/x/crypto".
 //
-// An entry is an advisory shipped on purpose in every binary the release
-// publishes, which is why each one needs a category and a reason a reviewer
-// can check. The module is part of the key so the same advisory reaching the
-// binaries through another module is a new finding rather than one already
-// excused.
-var acceptedAdvisories = map[string]declaration{
-	"GO-2026-5932 golang.org/x/crypto": {
-		category: categoryNotLinked,
-		reason: "the advisory names x/crypto's openpgp packages (golang.org/x/crypto/openpgp and its subpackages), and the " +
-			"one package of the module the binaries link is golang.org/x/crypto/ocsp, which " +
-			"github.com/pdfcpu/pdfcpu/pkg/pdfcpu/sign imports and internal/extract reaches through pdfcpu. This is false " +
-			"as soon as any openpgp package is linked into a release binary, which the release gate checks on every " +
-			"run against go list -deps of each release target and fails on. With no fixed version, the declaration " +
-			"becomes unnecessary only when pdfcpu stops importing ocsp",
-	},
-}
+// The table is empty, and an entry is an advisory shipped on purpose in every
+// binary the release publishes, which is why each one needs a category and a
+// reason a reviewer can check. The module is part of the key so the same
+// advisory reaching the binaries through another module is a new finding
+// rather than one already excused.
+var acceptedAdvisories = map[string]declaration{}
 
 // advisoryID is the shape of a Go vulnerability database id.
 var advisoryID = regexp.MustCompile(`^GO-\d{4}-\d{4,}$`)

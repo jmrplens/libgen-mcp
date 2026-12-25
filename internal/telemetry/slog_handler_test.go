@@ -196,6 +196,9 @@ func TestAStrippedFieldNeverLeavesTheProcess(t *testing.T) {
 		{LogFieldHTTPServerError, "http: TLS handshake error from 198.51.100.23:40211: EOF"},
 		// A line the go-sdk composed around an error naming both ends.
 		{LogFieldSDKMessage, "Writing close event: write tcp 127.0.0.1:8080->198.51.100.23:40211: broken pipe"},
+		// What a client wrote and the go-sdk logs beside a cancellation.
+		{LogFieldClientRequestID, "the-planted-request-id"},
+		{LogFieldClientCancelReason, "the-planted-cancel-reason"},
 	} {
 		t.Run(tc.field, func(t *testing.T) {
 			logger, exporter, stderr := bridged(t, slog.LevelInfo)

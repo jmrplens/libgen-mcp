@@ -126,15 +126,45 @@ const CANONICAL_IDENTITY_URL =
 // is served by the same host the checkout came from, so unreachable means
 // there is no build to ship either way.
 
-// The live document. Falls back to the snapshot only on a fetch failure.
-const identityDocument = await fetch(CANONICAL_IDENTITY_URL, {
-	signal: AbortSignal.timeout(10_000),
-})
-	.then((response) =>
-		response.ok
-			? response.json()
-			: Promise.reject(new Error(`HTTP ${response.status}`)),
-	)
+//
+// Unreachable is not the same as busy, though. Every astro command loads this
+// file, so one CI job asks for the document several times, and a single 503
+// among them failed the job. An answer that says "try again" (429 or a 5xx) and
+// a request that got no answer are asked again; any other status, and a
+// document that is not the Person node, fail at once.
+const IDENTITY_RETRY_DELAYS_MS = [2_000, 5_000, 10_000];
+
+async function fetchIdentityDocument() {
+	for (let attempt = 0; ; attempt++) {
+		let failure;
+		try {
+			const response = await fetch(CANONICAL_IDENTITY_URL, {
+				signal: AbortSignal.timeout(10_000),
+			});
+			if (response.ok) {
+				return await response.json();
+			}
+			failure = new Error(`HTTP ${response.status}`);
+			if (response.status !== 429 && response.status < 500) {
+				throw failure;
+			}
+		} catch (error) {
+			// A refusal and a body that is not JSON will not change on a retry.
+			if (error === failure || error instanceof SyntaxError) {
+				throw error;
+			}
+			failure = error;
+		}
+		if (attempt === IDENTITY_RETRY_DELAYS_MS.length) {
+			throw failure;
+		}
+		await new Promise((resolve) =>
+			setTimeout(resolve, IDENTITY_RETRY_DELAYS_MS[attempt]),
+		);
+	}
+}
+
+const identityDocument = await fetchIdentityDocument()
 	.then((document) => {
 		// Parsing is not verifying: an error page can be valid JSON, and so is
 		// `{}`. Without this, a document that parsed but is not the Person node
@@ -389,6 +419,13 @@ const jsonLd = JSON.stringify({
 export default defineConfig({
 	site: siteUrl,
 	base: "/libgen-mcp",
+	// Starlight forced this strategy up to 0.42 and follows Astro's default,
+	// `attribute`, since 0.43. The stylesheets in src/styles were written against
+	// it: `:where()` adds nothing to a selector, where `[data-astro-cid-…]` adds a
+	// class's weight to every rule Starlight leaves outside its cascade layers,
+	// and one of those then outranked splash-menu.css and pushed the landings
+	// 150px off centre.
+	scopedStyleStrategy: "where",
 	// Pages that moved. GitHub Pages cannot answer with a 301, so each old URL is
 	// built as a page that refreshes to the new one. A source is relative to
 	// `base` and a destination is not: Astro writes it into the page verbatim,

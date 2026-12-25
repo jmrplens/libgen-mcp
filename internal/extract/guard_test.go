@@ -74,11 +74,12 @@ func TestGuardedRead_AnswersWhenTheWorkWillNot(t *testing.T) {
 }
 
 // TestGuardedRead_RefusesOnceTooManyReadsAreStuck covers the damage limit. A
-// goroutine abandoned inside an uninterruptible library call never dies, and one
-// spinning on a malformed page tree allocates about a gigabyte a second, so a
-// process that has already lost maxStuckReads of them has no business starting
-// another read of an unknown file. Refusing is the honest degradation, and it
-// caps at a constant what a stream of poisoned files can cost.
+// goroutine abandoned inside an uninterruptible library call never dies, and the
+// one this package has seen, spinning on a cyclic page tree in a PDF reader since
+// fixed, allocated about a gigabyte a second, so a process that has already lost
+// maxStuckReads of them has no business starting another read of an unknown file.
+// Refusing is the honest degradation, and it caps at a constant what a stream of
+// poisoned files can cost.
 func TestGuardedRead_RefusesOnceTooManyReadsAreStuck(t *testing.T) {
 	awaitNoStuckReads(t)
 	stuckReads.Store(maxStuckReads)

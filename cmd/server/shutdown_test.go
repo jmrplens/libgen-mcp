@@ -3,9 +3,11 @@ package main
 import (
 	"bytes"
 	"context"
+	"fmt"
 	"os"
 	"os/exec"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -18,6 +20,10 @@ import (
 // helperEnv marks a re-exec of this test binary as the child a shutdown case
 // wants to terminate.
 const helperEnv = "LIBGEN_MCP_SHUTDOWN_HELPER"
+
+// helperRunFlag is the argument that makes that re-exec run [TestHelperProcess]
+// and nothing else.
+const helperRunFlag = "-test.run=TestHelperProcess"
 
 // TestHelperProcess is not a test. It is the body of the child process the
 // shutdown cases spawn: a process that stays alive until something ends it.
@@ -40,7 +46,7 @@ func startHelper(t *testing.T, env ...string) *processHandle {
 	t.Helper()
 
 	//nolint:gosec // this test binary, re-executed
-	cmd := exec.CommandContext(context.Background(), os.Args[0], "-test.run=TestHelperProcess")
+	cmd := exec.CommandContext(context.Background(), os.Args[0], helperRunFlag)
 	cmd.Env = append(append(os.Environ(), helperEnv+"=1"), env...)
 	if err := cmd.Start(); err != nil {
 		t.Fatalf("starting the helper: %v", err)
@@ -61,29 +67,38 @@ func startHelper(t *testing.T, env ...string) *processHandle {
 	return handle
 }
 
-// awaitExeced waits until the helper's command line can be read, which is when
-// its environment can be read too.
+// awaitExeced waits until the helper's own command line and, on Linux, its own
+// environment can be read.
 //
-// cmd.Start returns as soon as the exec has passed the point of no return: Go
-// learns it from a close-on-exec pipe, and the kernel closes those early in the
-// exec, before it writes the new image's arguments and environment onto its
-// stack. In that window /proc/<pid>/cmdline and /proc/<pid>/environ both read
-// empty, so a case that asked straight away saw a peer with no command line,
-// gave it the default grace, and never printed the "waiting up to" line. That
-// was a flake on CI's ubuntu runner. Both files are set by the same step of the
-// exec, so a non-empty command line means the environment is readable as well.
+// cmd.Start can return before procfs shows the new image. What it shows until
+// then is either nothing or the process the helper was forked from, which is
+// this test binary with this test's arguments and environment. A case that asked
+// in that window saw a peer that does not drain, gave it the default grace, and
+// never printed the "waiting up to" line. So a command line that reads non-empty
+// proves nothing: it has to be the helper's.
 func awaitExeced(t *testing.T, handle *processHandle) {
 	t.Helper()
 	deadline := time.Now().Add(10 * time.Second)
-	for {
-		if args, err := handle.CmdlineSlice(); err == nil && len(args) > 0 {
-			return
-		}
+	for !execed(handle) {
 		if time.Now().After(deadline) {
-			t.Fatal("the helper's command line never became readable")
+			t.Fatal("the helper's own command line and environment never became readable")
 		}
 		time.Sleep(5 * time.Millisecond)
 	}
+}
+
+// execed reports whether what a case reads of the helper is the helper's: the
+// argument and the variable [startHelper] gave it. Only Linux has procfs, and
+// only there is a peer's environment read at all.
+func execed(handle *processHandle) bool {
+	if args, err := handle.CmdlineSlice(); err != nil || !slices.Contains(args, helperRunFlag) {
+		return false
+	}
+	if runtime.GOOS != "linux" {
+		return true
+	}
+	environ, err := os.ReadFile(fmt.Sprintf("/proc/%d/environ", handle.Pid))
+	return err == nil && slices.Contains(strings.Split(string(environ), "\x00"), helperEnv+"=1")
 }
 
 // withProcessList replaces the process listing for one test.

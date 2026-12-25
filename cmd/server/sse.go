@@ -18,6 +18,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/jmrplens/libgen-mcp/v2/internal/transport"
 )
 
 // sseKeepAliveInterval is how long a stream may stay silent before a comment
@@ -33,9 +35,16 @@ import (
 // (60s) between them. 25 seconds leaves room for two frames inside the tightest
 // of those windows.
 //
+// The response to a POST is not kept alive here: go-sdk does it since v1.9.0,
+// at the same interval, which [transport.StreamableHTTP] hands it. The SDK can
+// do what this wrapper cannot, which is write before the first event and so
+// commit a response that a silent tool call has not committed. This wrapper
+// keeps the stream the SDK leaves alone, the standalone GET of a stateful
+// session.
+//
 // A var rather than a const only so tests can shorten it; nothing at runtime
 // writes it.
-var sseKeepAliveInterval = 25 * time.Second
+var sseKeepAliveInterval = transport.StreamKeepAlive
 
 // sseKeepAliveFrame is a comment: a line beginning with ':' carries no field, so
 // a conforming SSE reader — the MCP go-sdk client's included — discards it
@@ -51,14 +60,15 @@ var sseKeepAliveFrame = []byte(": keep-alive\n\n")
 // no business taking a minute to write.
 func sseAware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		writer := &sseAwareWriter{ResponseWriter: w, disconnected: r.Context().Done()}
+		writer := &sseAwareWriter{ResponseWriter: w, disconnected: r.Context().Done(), sdkKeepsAlive: r.Method == http.MethodPost}
 		defer writer.stopKeepAlive()
 		next.ServeHTTP(writer, r)
 	})
 }
 
 // sseAwareWriter clears the write deadline when a response commits, and adds the
-// anti-buffering header and a keep-alive when that response is a stream.
+// anti-buffering header when that response is a stream, and a keep-alive when
+// the SDK does not keep that stream alive itself.
 type sseAwareWriter struct {
 	http.ResponseWriter
 	// disconnected is the request context's Done channel rather than the
@@ -66,6 +76,10 @@ type sseAwareWriter struct {
 	// Context stored in a struct outlives the call it belongs to.
 	disconnected <-chan struct{}
 	wroteHeader  bool
+	// sdkKeepsAlive is set on the response to a POST, whose stream the SDK
+	// keeps alive. A heartbeat of this writer's own would not reset the SDK's
+	// timer, which never sees it, so the stream would carry two.
+	sdkKeepsAlive bool
 
 	// mu serializes the handler's writes with the keep-alive goroutine's. An
 	// http.ResponseWriter is not safe for concurrent use, and the SDK emits one
@@ -122,13 +136,15 @@ func (w *sseAwareWriter) WriteHeader(code int) {
 		}
 	}
 	w.ResponseWriter.WriteHeader(code)
-	if streaming {
+	if streaming && !w.sdkKeepsAlive {
 		w.startKeepAlive()
 	}
 }
 
 // Write covers the streamed POST response, which never calls WriteHeader
-// explicitly — so this is the only hook that fires for a long tool call.
+// explicitly, so this is the only hook that fires for a long tool call. The
+// first write is the call's first event, or the SDK's keep-alive comment when
+// the call has been silent for an interval.
 func (w *sseAwareWriter) Write(b []byte) (int, error) {
 	if !w.wroteHeader {
 		w.WriteHeader(http.StatusOK)

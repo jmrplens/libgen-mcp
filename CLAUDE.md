@@ -160,33 +160,30 @@ make coverage-mutants    PKG=./internal/netguard   # gremlins: mutants no test k
   on a package a change touches is **`Lived 0` and `Not covered 0`**. It is not
   a CI job: a single package takes minutes, and it runs on one platform for the
   same reason the coverage number does — **do not put gremlins on the matrix**.
-- **A package-level declaration is never in a coverage block**, so gremlins
-  reports a mutant there as NOT COVERED whatever the tests do. Move a default
-  that carries behaviour into a function (`RateLimiter.window`), where a test can
-  kill it. The one accepted exception is the minus sign of a negative exported
-  constant (`RateLimitedErrorCode = -42900`): it is pinned by a test gremlins
-  cannot see, and spelling it without the sign would make it unreadable.
+- **A package-level declaration is measured too.** No coverage block holds one,
+  and gremlins v0.6.0 reported every mutant there as NOT COVERED for it; v0.10.2
+  runs the package's tests against it, so `RateLimitedErrorCode = -42900` loses
+  its sign and a test has to notice. There is no accepted exception to the gate
+  any more.
 - **`test/e2e*` is outside both.** Each runs a package's tests once per mutant
   or per condition, and those suites start real binaries, so the cost is the
   suite's runtime multiplied by the mutant count.
-- The per-mutant timeout is derived from the package's own baseline, because
-  gremlins applies no floor and a budget under the cost of starting `go test`
-  reports every mutant as TIMED OUT having never run — which is not a kill, so
-  the default flatters exactly the packages it never tested. The baseline is
-  the command gremlins itself times (`go test -cover` over the package from the
-  module root, under the tags `GREMLINS_FLAGS` passes), **timed by the clock**,
-  never read off `go test`'s summary line. `MUTANT_BUDGET` raises it,
-  `MUTANT_DEADLINE_MAX` caps it; the floor beneath it is not negotiable.
+- The per-mutant deadline is a multiple of what the package's tests take, which
+  gremlins derives, held between two figures the recipe passes it:
+  `MUTANT_BUDGET` is the least a mutant gets and `MUTANT_DEADLINE_MAX` the most,
+  and the build is paid for apart from both. A deadline under the cost of
+  starting `go test` reports every mutant as TIMED OUT having never run, which
+  is not a kill, so `MUTANT_BUDGET_FLOOR` under the two is not negotiable.
 - **Both recipes are scripts** (`scripts/coverage-mutants.sh`,
   `scripts/coverage-conditions.sh`, tested by `make check-coverage-recipes`),
-  because each stages a copy and removes it whatever happens. A `package main`
-  is mutated through a copy beside it named `<dir>.mutants-main`: gremlins
-  otherwise resolves it to the module root, package `libgenmcp`, whose absent
-  tests report every mutant LIVED. A package with a file per platform
-  (`cmd/server`, `internal/libgen`, `internal/pathguard`) has its conditions
-  measured in a copy of the module holding only the files that build here,
-  because gobco type-checks every `.go` file together and panics on the
-  duplicate — so the other platform's halves are named and not measured.
+  because each has something to refuse or to clean up. The first refuses a
+  package whose suite already fails under the command gremlins runs, since a
+  failing run is how a mutant is KILLED, and one no test could kill a mutant of.
+  The second measures a package with a file per platform (`cmd/server`,
+  `internal/libgen`, `internal/pathguard`) in a copy of the module holding only
+  the files that build here, because gobco type-checks every `.go` file together
+  and panics on the duplicate, so the other platform's halves are named and not
+  measured.
 
 ## Key Development Patterns
 
@@ -818,7 +815,7 @@ coming back is turned off in its own configuration rather than raced by hand.
 
 **The site's dependencies are audited at high and above** (`make
 audit-site-deps`, a step of the `Docs Site` job). An advisory judged not to apply
-goes under `auditConfig.ignoreGhsas` in `site/pnpm-workspace.yaml` with its
+goes under `audit.ignore` in `site/pnpm-workspace.yaml` with its
 reason. pnpm exits non-zero both for a finding and for an npm advisory endpoint
 that did not answer; the script tells them apart by what pnpm printed, so an
 outage is a warning and a finding is always a failure.
@@ -908,55 +905,6 @@ without its digest being re-stamped (run `node scripts/sync-privacy.mjs`, then
 review the Spanish page and copy the new digest into its `privacySource`).
 Because the chain is `&&`-joined, the first failure hides the rest — so re-run
 it to completion after fixing one.
-
-**`js-yaml` is pinned in `site/package.json` for Starlight, not for us.** No file
-in this repo imports it. `@astrojs/starlight` does — `dist/utils/translations-fs.js`
-and `dist/schemas/head.js` both `import yaml from 'js-yaml'` — and it declares
-`js-yaml: ^4.1.1` among its own dependencies, so the copy it loads is resolved
-inside its own tree rather than ours.
-
-**The pin is what makes that copy and ours the same one.** pnpm deduplicates a
-dependency whose range the root already satisfies, so with `4.3.2` at the root
-`node_modules/.pnpm/@astrojs+starlight@…/node_modules/js-yaml` is a symlink to
-`node_modules/.pnpm/js-yaml@4.3.2/node_modules/js-yaml` — one instance, at a
-version chosen here. Verified on 2026-09-28 against Starlight 0.42.4.
-
-Astro declares its own range too, and it is the one that moves: 7.3.5 asks for
-`^4.3.2`, which a root pin of 4.3.1 does not satisfy, so bumping Astro alone
-leaves the tree with two copies. Move the pin to satisfy both, then run
-`pnpm dedupe` — an existing lockfile keeps Starlight on the copy it already
-resolved until something asks it to reconsider. `pnpm why js-yaml` must report
-one version.
-
-It was not always this mechanism, and the difference matters when reading an
-older note. Before 0.42 Starlight shipped TypeScript source that Vite compiled
-into our bundle and left as a bare external, so the import resolved from
-`site/node_modules` and the root pin was the *only* copy. Now it is the
-deduplicated one: move the root outside `^4.1.1` and pnpm stops deduplicating
-and hands Starlight its own 4.x, which does not break the site — it quietly
-gives the tree two copies of the same library, one of them unused by anything
-here.
-
-**So it must stay inside Starlight's declared range (`^4.1.1`)**, and keep the
-version exact (no caret) so a range bump cannot drift across the major. Reject
-any bot PR that moves it to 5.x while Starlight still declares `^4.1.1` — being
-outside the range its own dependency declares is the reason on its own, no build
-run needed. (Dependabot #135 was closed on that ground.)
-
-Two details about what v5 would do to Starlight, which is the question the day
-Starlight itself declares one — and because the obvious explanation is wrong and
-sends you down a dead end. First, it is **not** that "js-yaml 5 dropped the
-default export": v4's ESM build has no `export default` either. `import yaml from 'js-yaml'` works today
-because the CJS path (`require` → `index.js`) reassigns `module.exports`, which
-Node/Vite interop hands over as the default; v5's CJS build emits
-`exports.load = …` per-name instead, and that synthesis is what stops. Second,
-that part is fixable from the outside (a Vite `resolve.alias` to a shim adding a
-default export) — **do not**: v5 is an API rewrite, not a repackaging. It drops
-`safeLoad`, `safeLoadAll` and `types` and adds a new AST/visitor surface. The
-two calls Starlight actually makes (`load(content, {filename})`, `dump(…)`) do
-survive, so a shim would appear to work while leaving us maintaining a patch to
-somebody else's transitive dependency, silently breaking the day Starlight
-imports anything else from it.
 
 A plain `golangci-lint run` skips every tagged file, which is how the whole
 `cmd/eval` harness went unanalyzed until 2026-07-30. `make lint` passes
@@ -1686,11 +1634,10 @@ in the same change. Two things about it are easy to get wrong:
   a fixed release, even on an older minor line, is an upgrade (or a downgrade) to
   make, not an entry to write. GO-2026-6443 was handled that way, by holding
   `google.golang.org/grpc` at v1.83.2 (and grpc-gateway at v2.30.0, the last
-  that accepts it) until a fixed release past v1.84.0 exists. A bump back to
-  v1.84.0 fails this gate, by design, and `.github/dependabot.yml` ignores
-  grpc `>= 1.84.0, < 1.85.0` and grpc-gateway `>= 2.31.0, < 2.32.0` so the
-  grouped weekly update is not held hostage by it. Remove those two entries
-  when a fixed grpc release exists.
+  that accepted it), with `.github/dependabot.yml` ignoring the versions above
+  so the grouped weekly update was not held hostage, until a fixed release past
+  v1.84.0 existed. The hold and its two ignore entries went with the bump to
+  v1.86.0.
 - **The configuration is read strictly.** Any build key the command does not
   read (`tags`, `buildmode`, `ignore`, a global `env`, a `gomod` section, a
   before hook other than `go mod download`) is refused rather than guessed at,
