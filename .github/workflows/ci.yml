@@ -630,7 +630,7 @@ jobs:
           PUPPETEER_SKIP_DOWNLOAD: "true"
       # Advisories rated high or critical in anything the site installs. The
       # ones already judged live in site/pnpm-workspace.yaml under
-      # auditConfig.ignoreGhsas, each with its reason. pnpm exits non-zero both
+      # audit.ignore, each with its reason. pnpm exits non-zero both
       # for a finding and for an npm advisory endpoint that did not answer, and
       # a red check that means "npm had an outage" teaches people to read a red
       # audit as noise, so the script tells the two apart by what pnpm printed:
