@@ -830,9 +830,11 @@ func (c *Client) doGuarded(req *http.Request) (*http.Response, error) {
 		return c.dl.Do(req)
 	}
 	ctx, cancel := context.WithCancelCause(req.Context())
-	guard := &stallGuard{timeout: c.stallTimeout, cancel: cancel, callerErr: req.Context().Err}
+	guard := &stallGuard{timeout: c.stallTimeout, cancel: cancel, callerErr: req.Context().Err, asked: req.URL}
+	client := *c.dl
+	client.Transport = hopRecorder{guard: guard, next: c.dl.Transport}
 	guard.arm()
-	resp, err := c.dl.Do(req.WithContext(httptrace.WithClientTrace(ctx, &httptrace.ClientTrace{
+	resp, err := client.Do(req.WithContext(httptrace.WithClientTrace(ctx, &httptrace.ClientTrace{
 		GetConn: func(string) { guard.arm() },
 		GotConn: func(httptrace.GotConnInfo) { guard.arm() },
 	})))
@@ -862,6 +864,29 @@ type stallGuard struct {
 	callerErr func() error
 	timer     *time.Timer
 	stalled   atomic.Bool
+	// asked is the URL of the last hop a request was sent to, whose host is the
+	// one being waited for. hopRecorder keeps it.
+	asked *url.URL
+}
+
+// hopRecorder is the transport of a guarded request. It notes which hop is being
+// asked, so that a stall is reported against the host that went silent.
+//
+// The *url.Error net/http returns cannot say that. When the window runs out
+// inside the body of a redirect, net/http goes on to the next hop with a context
+// that is already canceled and puts that hop's URL in the error. This records
+// only a request that can still be sent.
+type hopRecorder struct {
+	guard *stallGuard
+	next  http.RoundTripper
+}
+
+// RoundTrip records the hop and forwards the request.
+func (h hopRecorder) RoundTrip(req *http.Request) (*http.Response, error) {
+	if req.Context().Err() == nil {
+		h.guard.asked = req.URL
+	}
+	return h.next.RoundTrip(req)
 }
 
 // arm starts the window, or starts it again from now.
@@ -875,7 +900,9 @@ func (g *stallGuard) arm() {
 
 // explain returns the error to report for a failure under the guard: errStalled
 // when the guard is what ended the wait, rather than the bare context error that
-// surfaces, and the caller's own error when the caller gave up as well.
+// surfaces, and the caller's own error when the caller gave up as well. A stall
+// names the origin of the host being waited for and nothing else of its URL,
+// which can be a presigned link.
 func (g *stallGuard) explain(err error) error {
 	if !g.stalled.Load() {
 		return err
@@ -883,7 +910,7 @@ func (g *stallGuard) explain(err error) error {
 	if callerErr := g.callerErr(); callerErr != nil {
 		return callerErr
 	}
-	return errStalled
+	return fmt.Errorf("waiting for %s: %w", mirrorOf(g.asked.String()), errStalled)
 }
 
 // stallBody is a response body read under its request's stallGuard. The window
@@ -1042,7 +1069,7 @@ func (c *Client) fetchFile(ctx context.Context, fileURL string, resumeFrom int64
 		// The host never answered, which is the failure a dial timeout reports, so it
 		// is classified the same way: this source is set aside for the next download
 		// instead of costing it another window.
-		return nil, unavailable(fmt.Errorf("no answer from %s: %w", mirrorOf(fileURL), err))
+		return nil, unavailable(err)
 	}
 	if err != nil {
 		// What Anna's member API hands back is a time-limited presigned URL, so the

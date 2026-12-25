@@ -1843,6 +1843,9 @@ func TestDownloadStallAborts(t *testing.T) {
 	if !errors.Is(err, errStalled) {
 		t.Errorf("err = %v, want errStalled", err)
 	}
+	if !strings.Contains(err.Error(), srv.URL) {
+		t.Errorf("err = %v, want it to name the host that stopped sending", err)
+	}
 	if elapsed := time.Since(start); elapsed > 2*time.Second {
 		t.Errorf("stall abort took %v, want well under the 2s guard", elapsed)
 	}
@@ -2637,7 +2640,8 @@ func TestDownloadOutlivesRequestTimeout(t *testing.T) {
 // unansweredHosts are the ways a host can take a download request and leave it
 // open before the first byte of the file. None is a failure net/http reports:
 // the connection is up and nothing more arrives on it. The third is there
-// because net/http reads what a redirect carries before it follows the hop.
+// because net/http reads what a redirect carries before it follows the hop, and
+// it points at another host because that one is never asked.
 var unansweredHosts = []struct {
 	name  string
 	serve func(w http.ResponseWriter)
@@ -2649,7 +2653,7 @@ var unansweredHosts = []struct {
 		_ = http.NewResponseController(w).Flush()
 	}},
 	{name: "redirect whose body never ends", serve: func(w http.ResponseWriter) {
-		w.Header().Set("Location", "/elsewhere")
+		w.Header().Set("Location", "http://localhost:9/elsewhere")
 		w.Header().Set("Content-Length", "10")
 		w.WriteHeader(http.StatusFound)
 		_ = http.NewResponseController(w).Flush()
@@ -2769,6 +2773,41 @@ func TestDownloadUnansweredRequestCoolsTheSourceDown(t *testing.T) {
 	got := c.eligibleSources(ctx, Item{MD5: testMD5}, []DownloadSource{src, other})
 	if len(got) != 1 || got[0].Name() != "other" {
 		t.Errorf("eligible sources = %v, want only %q while the silent one cools down", got, "other")
+	}
+}
+
+// TestDownloadStallNamesTheHostThatWentSilent verifies that the error blames the
+// hop that stopped answering and not the one before or after it. A resolved link
+// usually redirects to a CDN, and the host that sent the redirect did answer. The
+// name is an origin only, because the link a redirect hands out can carry a
+// credential in its query.
+func TestDownloadStallNamesTheHostThatWentSilent(t *testing.T) {
+	for _, host := range unansweredHosts {
+		silent, _ := unansweredServer(t, host.serve)
+		front := httptest.NewServer(http.RedirectHandler(silent.URL+"/cdn?key=secret", http.StatusTemporaryRedirect))
+		t.Cleanup(front.Close)
+
+		for _, link := range []struct{ name, url string }{
+			{name: "asked first", url: silent.URL + "/file?key=secret"},
+			{name: "reached through a redirect", url: front.URL + "/get.php?key=secret"},
+		} {
+			t.Run(host.name+"/"+link.name, func(t *testing.T) {
+				c := newTestClient(staticMirrors{})
+				c.stallTimeout = 100 * time.Millisecond
+				c.sources = []DownloadSource{stubSource{name: "silent", supports: true, resolved: Resolved{FileURL: link.url}}}
+
+				_, err := c.DownloadItem(hangGuard(t), Item{MD5: testMD5}, t.TempDir(), "out.pdf")
+				if !errors.Is(err, errStalled) {
+					t.Fatalf("err = %v, want errStalled", err)
+				}
+				if want := "waiting for " + silent.URL + ": "; !strings.Contains(err.Error(), want) {
+					t.Errorf("err = %v, want it to say %q", err, want)
+				}
+				if strings.Contains(err.Error(), "secret") {
+					t.Errorf("err = %v, which repeats the query of the link", err)
+				}
+			})
+		}
 	}
 }
 
