@@ -360,7 +360,7 @@ const jsonLd = JSON.stringify({
 				"https://hub.docker.com/r/jmrplens/libgen-mcp",
 				"https://mcp.so/servers/libgen-mcp-d62341",
 				"https://lobehub.com/mcp/jmrplens-libgen-mcp",
-				"https://cursor.directory/plugins/libgen-mcp",
+				"https://grok-build.directory/plugins/libgen-mcp",
 				"https://glama.ai/mcp/servers/jmrplens/libgen-mcp",
 				"https://deepwiki.com/jmrplens/libgen-mcp",
 				"https://verifymcp.io/servers/jmrplens-libgen-mcp/libgen",
