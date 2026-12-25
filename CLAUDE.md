@@ -160,33 +160,30 @@ make coverage-mutants    PKG=./internal/netguard   # gremlins: mutants no test k
   on a package a change touches is **`Lived 0` and `Not covered 0`**. It is not
   a CI job: a single package takes minutes, and it runs on one platform for the
   same reason the coverage number does — **do not put gremlins on the matrix**.
-- **A package-level declaration is never in a coverage block**, so gremlins
-  reports a mutant there as NOT COVERED whatever the tests do. Move a default
-  that carries behaviour into a function (`RateLimiter.window`), where a test can
-  kill it. The one accepted exception is the minus sign of a negative exported
-  constant (`RateLimitedErrorCode = -42900`): it is pinned by a test gremlins
-  cannot see, and spelling it without the sign would make it unreadable.
+- **A package-level declaration is measured too.** No coverage block holds one,
+  and gremlins v0.6.0 reported every mutant there as NOT COVERED for it; v0.10.2
+  runs the package's tests against it, so `RateLimitedErrorCode = -42900` loses
+  its sign and a test has to notice. There is no accepted exception to the gate
+  any more.
 - **`test/e2e*` is outside both.** Each runs a package's tests once per mutant
   or per condition, and those suites start real binaries, so the cost is the
   suite's runtime multiplied by the mutant count.
-- The per-mutant timeout is derived from the package's own baseline, because
-  gremlins applies no floor and a budget under the cost of starting `go test`
-  reports every mutant as TIMED OUT having never run — which is not a kill, so
-  the default flatters exactly the packages it never tested. The baseline is
-  the command gremlins itself times (`go test -cover` over the package from the
-  module root, under the tags `GREMLINS_FLAGS` passes), **timed by the clock**,
-  never read off `go test`'s summary line. `MUTANT_BUDGET` raises it,
-  `MUTANT_DEADLINE_MAX` caps it; the floor beneath it is not negotiable.
+- The per-mutant deadline is a multiple of what the package's tests take, which
+  gremlins derives, held between two figures the recipe passes it:
+  `MUTANT_BUDGET` is the least a mutant gets and `MUTANT_DEADLINE_MAX` the most,
+  and the build is paid for apart from both. A deadline under the cost of
+  starting `go test` reports every mutant as TIMED OUT having never run, which
+  is not a kill, so `MUTANT_BUDGET_FLOOR` under the two is not negotiable.
 - **Both recipes are scripts** (`scripts/coverage-mutants.sh`,
   `scripts/coverage-conditions.sh`, tested by `make check-coverage-recipes`),
-  because each stages a copy and removes it whatever happens. A `package main`
-  is mutated through a copy beside it named `<dir>.mutants-main`: gremlins
-  otherwise resolves it to the module root, package `libgenmcp`, whose absent
-  tests report every mutant LIVED. A package with a file per platform
-  (`cmd/server`, `internal/libgen`, `internal/pathguard`) has its conditions
-  measured in a copy of the module holding only the files that build here,
-  because gobco type-checks every `.go` file together and panics on the
-  duplicate — so the other platform's halves are named and not measured.
+  because each has something to refuse or to clean up. The first refuses a
+  package whose suite already fails under the command gremlins runs, since a
+  failing run is how a mutant is KILLED, and one no test could kill a mutant of.
+  The second measures a package with a file per platform (`cmd/server`,
+  `internal/libgen`, `internal/pathguard`) in a copy of the module holding only
+  the files that build here, because gobco type-checks every `.go` file together
+  and panics on the duplicate, so the other platform's halves are named and not
+  measured.
 
 ## Key Development Patterns
 

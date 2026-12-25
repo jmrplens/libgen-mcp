@@ -205,61 +205,27 @@ coverage-conditions: ## Report the boolean conditions of PKG never evaluated bot
 # The recipe is scripts/coverage-mutants.sh, and the reasons below are written
 # out beside the code there as well.
 #
-# A package main is measured through a staged copy. gremlins picks the package
-# whose tests decide a mutant's verdict by walking up from the mutated file
-# until a directory name ends in the package clause's name, and falls back to
-# the module path when none does. For `package main` in cmd/<tool> nothing
-# matches, so every mutant ran `go test` on the module root, package libgenmcp,
-# which has no test file and exits 0: cmd/format_md_tables reported 32 LIVED
-# in under a second without its own tests ever running. The script copies such
-# a package beside itself into <dir>.mutants-main, runs gremlins there, and
-# removes the copy whatever happens: gremlins and every go test run in the
-# background in a process group of their own, so an INT or TERM (what `docker
-# stop` sends) stops them within seconds and the cleanup runs, rather than
-# waiting behind a foreground child until the SIGKILL that skips it.
+# gremlins gives each mutant 8 times what PKG's tests took in its own coverage
+# run, and the three knobs bound that, all plain numbers of seconds.
+# MUTANT_BUDGET is the least a mutant gets, whatever its tests take.
+# MUTANT_DEADLINE_MAX is the most, so a mutant that makes the tests hang is
+# reported within the hour rather than holding a worker for as long as the
+# multiple allows. MUTANT_BUDGET_FLOOR is what neither may go under: below it a
+# deadline is smaller than the cost of starting `go test` and every mutant is
+# reported TIMED OUT having never run, which is not a kill, so it flatters
+# exactly the packages it never managed to test. The build is counted against
+# none of them: gremlins allows for it apart.
 #
-# The per-mutant timeout is derived from PKG's own baseline, because gremlins
-# computes it as that baseline times a coefficient and applies no floor. The
-# baseline is a run of the command gremlins times, `go test -cover
-# -coverprofile ./<pkg>/...` from the module root under the tags and -coverpkg
-# GREMLINS_FLAGS gives it, timed by the clock. It used to be read off the last
-# line of an untagged `go test`, which is the test binary's run without the
-# build, and guessed at 0.010s when that line carried no duration: on
-# internal/version, which has no test file, that was a coefficient of 3001. A
-# package with no test file under its tags is now refused instead, unless an
-# integration run with a -coverpkg naming it lets the module's other tests
-# measure it.
+# A package with no test file under its tags is refused, unless an integration
+# run with a -coverpkg naming it lets the module's other tests measure it, and
+# so is one that does not pass its own tests under the command gremlins runs
+# against each mutant. Gremlins would otherwise run against a suite that already
+# fails, where every mutant is reported KILLED: a perfect score over a broken
+# package.
 #
-# MUTANT_BUDGET is the per-mutant budget in seconds and the coefficient is
-# whatever reaches it, never below 8 so a slow package still gets a real
-# multiple of its own runtime. MUTANT_BUDGET_FLOOR is what the budget may not go
-# under: below it the budget is smaller than the cost of starting `go test` and
-# every mutant is reported TIMED OUT having never run, which is not a kill, so
-# it flatters exactly the packages it never managed to test. MUTANT_DEADLINE_MAX
-# holds each mutant's deadline to about that many seconds, so a mutant that
-# makes the tests hang is reported within the hour rather than holding a worker
-# for as long as the coefficient allows. All three are plain numbers of seconds.
-#
-# The budget is sized for a compile as well as a run. gremlins copies the module
-# into a directory per worker, and without -trimpath Go keys a compile on the
-# package's directory, so the first mutant on each worker recompiled every
-# package its test imports inside its own deadline. The script runs every go
-# command, and gremlins, under -trimpath, and runs the per-mutant command once
-# before gremlins starts, so a worker's copy finds everything compiled. Under
-# -trimpath a binary no longer records where the toolchain is installed, so the
-# script also exports GOROOT as `go env GOROOT` names it.
-#
-# A package that does not pass its own tests is refused rather than measured,
-# and so is one whose subtree does not, or whose per-mutant command fails.
-# Gremlins would otherwise run against a suite that already fails, where every
-# mutant is reported KILLED: a perfect score over a broken package.
-#
-# -count=1 is what makes the coefficient mean what it says. Gremlins multiplies
-# it by the elapsed time of its OWN coverage run, which Go's test cache answers
-# instantly for a package whose files have not changed, so a second invocation
-# would derive the budget from a fraction of a second and report a well-tested
-# package as entirely timed out. The script exports it in GOFLAGS beside
-# -trimpath.
+# gremlins and that first go test run in the background in a process group of
+# their own, so an INT or TERM (what `docker stop` sends) stops them within
+# seconds, rather than waiting behind a foreground child until the SIGKILL.
 MUTANT_BUDGET ?= 300
 MUTANT_BUDGET_FLOOR ?= 10
 MUTANT_DEADLINE_MAX ?= 3600
