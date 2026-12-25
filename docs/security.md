@@ -333,39 +333,43 @@ How to verify each channel, with the commands, is on
 ### What a scanner reports, and the VEX statement
 
 A scanner that reads the server binary (Trivy, Docker Scout, osv-scanner, a
-registry's own scan) reports **GO-2026-5932** against `golang.org/x/crypto`.
-That advisory covers the module's `openpgp` packages, has no fixed version and
-no CVSS score, so some tools show it with no severity. The binary does not
-contain them: the only package of the module it links is
+registry's own scan) matches the modules named in its build information, not the
+packages linked. The release gate (`make check-binary-vulns`) asks the same
+question of all six release targets and fails on any finding unless a reviewed
+declaration accepts it. No declaration is in force: a release built from the
+current source has no finding to explain.
+
+Releases up to 2.2.1 do have one: a scanner reports **GO-2026-5932** against
+`golang.org/x/crypto`. That advisory covers the module's `openpgp` packages and
+has no CVSS score, so some tools show it with no severity. Those binaries do not
+contain them: the only package of the module they link is
 `golang.org/x/crypto/ocsp`, which the PDF library (pdfcpu) imports for its
-signature code. A scanner matches the module named in the build information,
-not the packages linked, which is why the finding appears at all. You can check
+signature code. Later releases link a version of the module from which the
+`openpgp` packages were removed, so the finding is gone from them. You can check
 the package list yourself from a source checkout:
 
 ```bash
 go list -deps ./cmd/server | grep '^golang.org/x/crypto'
 ```
 
-The release gate (`make check-binary-vulns`) fails on any such finding unless a
-reviewed declaration accepts it, and this one is declared `not-linked`. That
-claim is not trusted as written: on every run the gate reads the packages the
-advisory names from its record and fails if any of them appears in
-`go list -deps` of any of the six release targets. The statement would be false
-the moment an `openpgp` package was linked, and that is exactly what stops a
-release.
-
-The declaration is published as an [OpenVEX](https://openvex.dev) statement,
-`not_affected` with the justification `vulnerable_code_not_present`:
+A finding of that kind is declared `not-linked`, and the claim is not trusted as
+written: on every run the gate reads the packages the advisory names from its
+record and fails if any of them appears in `go list -deps` of any of the six
+release targets. Each such declaration is published as an
+[OpenVEX](https://openvex.dev) statement, `not_affected` with the justification
+`vulnerable_code_not_present`:
 
 - [`.vex/libgen-mcp.openvex.json`](../.vex/libgen-mcp.openvex.json) in the
-  repository names the current release (the version in `VERSION`) and nothing
-  else. It is generated from the declarations, and a CI check fails when the two
-  disagree, so a statement cannot outlive the evidence behind it.
-- From 2.2.1 on, each release writes its own copy, pinned to its version and
-  image digest, only after the gate has passed on that release. It attaches that
-  copy to the image on GHCR and Docker Hub as a signed attestation and publishes
-  it as the `libgen-mcp.openvex.json` release asset. Releases up to 2.2.0 carry
-  no statement of their own.
+  repository describes the current source. It is generated from the
+  declarations, and a CI check fails when the two disagree, so a statement cannot
+  outlive the evidence behind it. With no declaration in force it has no
+  statement.
+- From 2.2.1 on, a release with at least one statement writes its own copy,
+  pinned to its version and image digest, only after the gate has passed on that
+  release. It attaches that copy to the image on GHCR and Docker Hub as a signed
+  attestation and publishes it as the `libgen-mcp.openvex.json` release asset. A
+  release with no statement publishes none, and releases up to 2.2.0 carry none
+  of their own.
 
 Every product in either file carries a version, so a statement cannot suppress
 the finding on a release it was not checked against. Use the copy that belongs to
@@ -378,20 +382,20 @@ the release you run.
 | Grype            | An image or binary scan does not report this advisory. A scan of an SBOM does: the SPDX and CycloneDX SBOMs the release attaches, and a default syft-json SBOM, all show it. `--vex` does not suppress it on the shipped SPDX SBOMs, which do not carry the image's digest or tags for a statement to match. It suppresses it only on a syft-json SBOM of the image, and only through the digest-pinned `pkg:oci` products of a release copy         |
 | Other registries | A scanner that reads no VEX keeps showing the finding. The explanation above is the answer to give                                                                                                                                                                                                                                                                                                                                                   |
 
-To check it yourself:
+To check the statement 2.2.1 carries yourself:
 
 ```bash
-# The statement applied from the registry (attached from 2.2.1 on)
-trivy image --vex oci --show-suppressed ghcr.io/jmrplens/libgen-mcp:latest
+# The statement applied from the registry
+trivy image --vex oci --show-suppressed ghcr.io/jmrplens/libgen-mcp:2.2.1
 
-# The committed statement, which names the current release only
-curl -fsSLO https://raw.githubusercontent.com/jmrplens/libgen-mcp/main/.vex/libgen-mcp.openvex.json
-trivy image --vex libgen-mcp.openvex.json --show-suppressed ghcr.io/jmrplens/libgen-mcp:latest
+# The release's own copy, which names that release only
+curl -fsSLO https://github.com/jmrplens/libgen-mcp/releases/download/v2.2.1/libgen-mcp.openvex.json
+trivy image --vex libgen-mcp.openvex.json --show-suppressed ghcr.io/jmrplens/libgen-mcp:2.2.1
 mkdir -p vex && mv libgen-mcp.openvex.json vex/
-docker scout cves --vex-location ./vex docker.io/jmrplens/libgen-mcp:latest
+docker scout cves --vex-location ./vex docker.io/jmrplens/libgen-mcp:2.2.1
 
 # The attestation itself: who signed it and what it says
-gh attestation verify oci://ghcr.io/jmrplens/libgen-mcp:latest --bundle-from-oci \
+gh attestation verify oci://ghcr.io/jmrplens/libgen-mcp:2.2.1 --bundle-from-oci \
   --predicate-type https://openvex.dev/ns/v0.2.0 -R jmrplens/libgen-mcp
 ```
 

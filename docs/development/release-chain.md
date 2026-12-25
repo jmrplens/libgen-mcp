@@ -79,7 +79,9 @@ the measured declaration behind it. A `fix-not-yet-adoptable` declaration writes
 no statement: the code it excuses is in the binary. A table with no `not-linked`
 entry left is a valid state, not an error: `make gen-vex` writes a document with
 an empty statement list, `check-vex` accepts it, and a release writes a copy with
-none, so its `statements` count is 0 and nothing is attested or uploaded.
+none, so its `statements` count is 0 and nothing is attested or uploaded. That is
+the state since GO-2026-5932, the one advisory ever declared, was fixed by
+x/crypto v0.58.1, which removed the `openpgp` packages it names.
 
 **The measurement is remade on every run, not trusted.** The scan reads modules,
 so on its own a `not-linked` declaration would be a claim made once by hand. The
@@ -90,7 +92,7 @@ of any release target, built with that target's environment and flags. An
 advisory that names no package covers the whole module, which the binaries link,
 so it is reported `UNCHECKED` and fails too. The declaration's reason, which
 becomes the statement's `impact_statement`, says the same: the statement is
-false as soon as an `openpgp` package is linked. The check is part of `make
+false as soon as one of those packages is linked. The check is part of `make
 check-binary-vulns`, so it runs wherever that gate does: CI's `Release binaries`
 job on every pull request, the release's `binary-vulns` gate, the GoReleaser
 job's check of its own output, and the `vex` job below.

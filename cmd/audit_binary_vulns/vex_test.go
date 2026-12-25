@@ -393,9 +393,9 @@ func TestRunMain_VEXFlags(t *testing.T) {
 		code int
 		want string
 	}{
-		{name: "check", args: []string{"-vex-check", committed, "-vex-version", version}, want: "states exactly the 1 not-linked declarations, for " + version},
+		{name: "check", args: []string{"-vex-check", committed, "-vex-version", version}, want: "states exactly the 0 not-linked declarations, for " + version},
 		{name: "drift", args: []string{"-vex-check", drifted, "-vex-version", version}, code: 1, want: "VEX DRIFT"},
-		{name: "rewrite", args: []string{"-vex-write", rewritten, "-vex-version", version}, want: "(1 statements, version "},
+		{name: "rewrite", args: []string{"-vex-write", rewritten, "-vex-version", version}, want: "(0 statements, version "},
 		{name: "no version", args: []string{"-vex-check", committed}, code: 2},
 		{name: "bad committed version", args: []string{"-vex-check", committed, "-vex-version", "v" + version}, code: 2},
 		{name: "write and check", args: []string{"-vex-write", rewritten, "-vex-check", committed, "-vex-version", version}, code: 2},

@@ -1683,11 +1683,10 @@ in the same change. Two things about it are easy to get wrong:
   a fixed release, even on an older minor line, is an upgrade (or a downgrade) to
   make, not an entry to write. GO-2026-6443 was handled that way, by holding
   `google.golang.org/grpc` at v1.83.2 (and grpc-gateway at v2.30.0, the last
-  that accepts it) until a fixed release past v1.84.0 exists. A bump back to
-  v1.84.0 fails this gate, by design, and `.github/dependabot.yml` ignores
-  grpc `>= 1.84.0, < 1.85.0` and grpc-gateway `>= 2.31.0, < 2.32.0` so the
-  grouped weekly update is not held hostage by it. Remove those two entries
-  when a fixed grpc release exists.
+  that accepted it), with `.github/dependabot.yml` ignoring the versions above
+  so the grouped weekly update was not held hostage, until a fixed release past
+  v1.84.0 existed. The hold and its two ignore entries went with the bump to
+  v1.86.0.
 - **The configuration is read strictly.** Any build key the command does not
   read (`tags`, `buildmode`, `ignore`, a global `env`, a `gomod` section, a
   before hook other than `go mod download`) is refused rather than guessed at,
