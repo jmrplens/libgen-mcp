@@ -35,7 +35,7 @@ require (
 )
 
 require (
-	github.com/cenkalti/backoff/v7 v7.1.2 // indirect
+	github.com/cenkalti/backoff/v7 v7.1.3 // indirect
 	github.com/cespare/xxhash/v2 v2.3.0 // indirect
 	github.com/clipperhouse/uax29/v2 v2.7.0 // indirect
 	github.com/dlclark/regexp2/v2 v2.16.2 // indirect
