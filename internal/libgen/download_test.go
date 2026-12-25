@@ -250,19 +250,11 @@ func downloadTestServer(t *testing.T, payload []byte) *httptest.Server {
 
 const testMD5 = "87a4ebdaf21fa6cc70009a3dd63194ee"
 
-// newTestClientConcurrency builds a test client whose download concurrency
-// semaphore is sized to n slots, keeping the same fast, network-free defaults
-// as newTestClient.
+// newTestClientConcurrency is newTestClient with the download concurrency
+// semaphore sized to n slots.
 func newTestClientConcurrency(m MirrorLister, n int) *Client {
-	cfg := &config.Config{
-		Timeout:                5 * time.Second,
-		RateRPS:                1000,
-		RateBurst:              100,
-		RetryAttempts:          1,
-		MaxConcurrentDownloads: n,
-	}
-	c := New(m, cfg)
-	c.backoffBase = time.Millisecond
+	c := newTestClient(m)
+	c.dlSem = make(chan struct{}, n)
 	return c
 }
 
@@ -297,8 +289,9 @@ func newBlockingCDN(t *testing.T, payload []byte) *blockingCDN {
 		}
 		http.Redirect(w, r, b.srv.URL+"/cdn/file", http.StatusTemporaryRedirect)
 	})
-	mux.HandleFunc("/cdn/file", func(w http.ResponseWriter, _ *http.Request) {
+	mux.HandleFunc("/cdn/file", func(w http.ResponseWriter, r *http.Request) {
 		cur := b.inFlight.Add(1)
+		defer b.inFlight.Add(-1)
 		for {
 			m := b.maxInFlight.Load()
 			if cur <= m || b.maxInFlight.CompareAndSwap(m, cur) {
@@ -307,14 +300,40 @@ func newBlockingCDN(t *testing.T, payload []byte) *blockingCDN {
 		}
 		b.started.Add(1)
 		b.entered <- struct{}{}
-		<-b.release
-		b.inFlight.Add(-1)
+		select {
+		case <-b.release:
+		case <-r.Context().Done():
+			// The download was given up on, so nobody is left to release it.
+			return
+		}
 		w.Header().Set("Content-Type", "application/octet-stream")
 		w.Header().Set("Content-Disposition", `attachment; filename="file.pdf"`)
 		w.Write(payload)
 	})
 	b.srv = httptest.NewServer(mux)
 	return b
+}
+
+// awaitEntry waits for a download to reach the CDN, and fails the test if none
+// has by the time ctx ends.
+func (b *blockingCDN) awaitEntry(ctx context.Context, t *testing.T) {
+	t.Helper()
+	select {
+	case <-b.entered:
+	case <-ctx.Done():
+		t.Fatal("no download reached the CDN")
+	}
+}
+
+// releaseOne lets one download held in the CDN finish, and fails the test if
+// none is there to take it by the time ctx ends.
+func (b *blockingCDN) releaseOne(ctx context.Context, t *testing.T) {
+	t.Helper()
+	select {
+	case b.release <- struct{}{}:
+	case <-ctx.Done():
+		t.Fatal("no download was held in the CDN")
+	}
 }
 
 // TestConcurrencyLimit verifies that with MaxConcurrentDownloads=1 a second
@@ -326,17 +345,18 @@ func TestConcurrencyLimit(t *testing.T) {
 	defer b.srv.Close()
 	c := newTestClientConcurrency(staticMirrors{b.srv.URL}, 1)
 	dir := t.TempDir()
+	guard := hangGuard(t)
 
 	errs := make(chan error, 2)
 	go func() {
-		_, err := c.Download(context.Background(), wantMD5, dir, "one.pdf", nil)
+		_, err := c.Download(guard, wantMD5, dir, "one.pdf", nil)
 		errs <- err
 	}()
 	// The first download reaches the CDN and holds the only slot.
-	<-b.entered
+	b.awaitEntry(guard, t)
 
 	go func() {
-		_, err := c.Download(context.Background(), wantMD5, dir, "two.pdf", nil)
+		_, err := c.Download(guard, wantMD5, dir, "two.pdf", nil)
 		errs <- err
 	}()
 	// While the first download holds the slot, the second must not reach the CDN.
@@ -347,9 +367,9 @@ func TestConcurrencyLimit(t *testing.T) {
 	}
 
 	// Release the first download; the second may now acquire the slot and run.
-	b.release <- struct{}{}
-	<-b.entered
-	b.release <- struct{}{}
+	b.releaseOne(guard, t)
+	b.awaitEntry(guard, t)
+	b.releaseOne(guard, t)
 
 	for range 2 {
 		if err := <-errs; err != nil {
@@ -365,24 +385,27 @@ func TestConcurrencyLimit(t *testing.T) {
 // canceled while it waits for a slot returns the context error and never
 // reaches the mirror.
 func TestConcurrencyContextCancel(t *testing.T) {
-	b := newBlockingCDN(t, []byte("%PDF-1.4 payload"))
+	payload := []byte("%PDF-1.4 payload")
+	wantMD5 := md5Hex(payload)
+	b := newBlockingCDN(t, payload)
 	defer b.srv.Close()
 	c := newTestClientConcurrency(staticMirrors{b.srv.URL}, 1)
 	dir := t.TempDir()
+	guard := hangGuard(t)
 
 	// Fill the single slot with a download that blocks in the CDN handler.
 	held := make(chan error, 1)
 	go func() {
-		_, err := c.Download(context.Background(), testMD5, dir, "hold.pdf", nil)
+		_, err := c.Download(guard, wantMD5, dir, "hold.pdf", nil)
 		held <- err
 	}()
-	<-b.entered
+	b.awaitEntry(guard, t)
 
 	// A second download waits for the slot; canceling its context must abort it.
-	ctx, cancel := context.WithCancel(context.Background())
+	ctx, cancel := context.WithCancel(guard)
 	errc := make(chan error, 1)
 	go func() {
-		_, err := c.Download(ctx, testMD5, dir, "wait.pdf", nil)
+		_, err := c.Download(ctx, wantMD5, dir, "wait.pdf", nil)
 		errc <- err
 	}()
 	// Give the second download time to block on the semaphore before canceling.
@@ -399,9 +422,12 @@ func TestConcurrencyContextCancel(t *testing.T) {
 		t.Errorf("ads.php saw %d hits, want 1 (the canceled one never resolved)", got)
 	}
 
-	// Cleanup: release the held download.
-	b.release <- struct{}{}
-	<-held
+	// The canceled download took nothing from the one holding the slot, which
+	// completes once it is released.
+	b.releaseOne(guard, t)
+	if err := <-held; err != nil {
+		t.Errorf("held download error = %v, want it to complete", err)
+	}
 }
 
 // TestDownload verifies Download.
@@ -2605,5 +2631,246 @@ func TestDownloadOutlivesRequestTimeout(t *testing.T) {
 	}
 	if !bytes.Equal(got, payload) {
 		t.Error("the saved file does not match the served bytes")
+	}
+}
+
+// unansweredHosts are the ways a host can take a download request and leave it
+// open before the first byte of the file. None is a failure net/http reports:
+// the connection is up and nothing more arrives on it. The third is there
+// because net/http reads what a redirect carries before it follows the hop.
+var unansweredHosts = []struct {
+	name  string
+	serve func(w http.ResponseWriter)
+}{
+	{name: "no response", serve: func(http.ResponseWriter) {}},
+	{name: "headers and no body", serve: func(w http.ResponseWriter) {
+		w.Header().Set("Content-Type", "application/octet-stream")
+		w.WriteHeader(http.StatusOK)
+		_ = http.NewResponseController(w).Flush()
+	}},
+	{name: "redirect whose body never ends", serve: func(w http.ResponseWriter) {
+		w.Header().Set("Location", "/elsewhere")
+		w.Header().Set("Content-Length", "10")
+		w.WriteHeader(http.StatusFound)
+		_ = http.NewResponseController(w).Flush()
+	}},
+}
+
+// unansweredServer runs serve for every request and then holds it open until
+// the client goes away. hits counts the requests it was sent.
+func unansweredServer(t *testing.T, serve func(w http.ResponseWriter)) (srv *httptest.Server, hits *atomic.Int32) {
+	t.Helper()
+	hits = &atomic.Int32{}
+	srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		serve(w)
+		<-r.Context().Done()
+	}))
+	t.Cleanup(srv.Close)
+	return srv, hits
+}
+
+// hangGuard is a context long enough that no download here should meet its
+// deadline, so one that waits forever fails its own test instead of the binary.
+func hangGuard(t *testing.T) context.Context {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	t.Cleanup(cancel)
+	return ctx
+}
+
+// TestDownloadUnansweredHostAdvancesToTheNextSource verifies that a host which
+// takes the request and never answers costs one stall window, after which the
+// chain asks the next source, exactly as it does when the connection is refused.
+// Nothing the attempt held may outlive it: the slot is taken again right after,
+// and the partial's lock is gone.
+func TestDownloadUnansweredHostAdvancesToTheNextSource(t *testing.T) {
+	payload := []byte("%PDF-1.4 the second source holds it")
+	for _, host := range unansweredHosts {
+		t.Run(host.name, func(t *testing.T) {
+			silent, hits := unansweredServer(t, host.serve)
+			cdn := fileCDN(t, payload, "")
+			defer cdn.Close()
+
+			c := newTestClientConcurrency(staticMirrors{}, 1)
+			c.stallTimeout = 100 * time.Millisecond
+			c.sources = []DownloadSource{
+				stubSource{name: "silent", supports: true, resolved: Resolved{FileURL: silent.URL + "/file"}},
+				stubSource{name: "good", supports: true, resolved: Resolved{FileURL: cdn.URL + "/file"}},
+			}
+
+			ctx := hangGuard(t)
+			res, err := c.DownloadItem(ctx, Item{MD5: testMD5}, t.TempDir(), "out.pdf")
+			if err != nil {
+				t.Fatalf("DownloadItem() error = %v, want the second source to serve the file", err)
+			}
+			if res.Source != "good" {
+				t.Errorf("Source = %q, want %q", res.Source, "good")
+			}
+			if got := hits.Load(); got != 1 {
+				t.Errorf("the silent host was asked %d times, want 1", got)
+			}
+			if got := c.partialLockCount(); got != 0 {
+				t.Errorf("%d partial locks are still held, want 0", got)
+			}
+			if err = c.acquireSlot(ctx); err != nil {
+				t.Errorf("the only download slot was not given back: %v", err)
+			}
+		})
+	}
+}
+
+// TestDownloadUnansweredHostSpendsTheStartRetrySchedule verifies the other half
+// of the start-phase treatment: with no source left to try, a host that never
+// answers is asked again on the schedule, and the call ends with the actionable
+// error, which still says the host was silent rather than unreachable.
+func TestDownloadUnansweredHostSpendsTheStartRetrySchedule(t *testing.T) {
+	for _, host := range unansweredHosts {
+		t.Run(host.name, func(t *testing.T) {
+			silent, hits := unansweredServer(t, host.serve)
+			c := newTestClient(staticMirrors{})
+			c.stallTimeout = 50 * time.Millisecond
+			c.startRetryWaits = tinyWaits(2)
+			c.sources = []DownloadSource{stubSource{name: "silent", supports: true, resolved: Resolved{FileURL: silent.URL + "/file"}}}
+
+			_, err := c.DownloadItem(hangGuard(t), Item{MD5: testMD5}, t.TempDir(), "out.pdf")
+			if !errors.Is(err, errDownloadCouldNotStart) || !errors.Is(err, errStalled) {
+				t.Errorf("err = %v, want errDownloadCouldNotStart wrapping errStalled", err)
+			}
+			if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+				t.Errorf("err = %v, which blames a context nobody canceled", err)
+			}
+			if got := hits.Load(); got != 3 {
+				t.Errorf("the host was asked %d times, want 3 (1 initial + 2 retries)", got)
+			}
+		})
+	}
+}
+
+// TestDownloadUnansweredRequestCoolsTheSourceDown verifies that a host which
+// never answered is remembered the way one that timed out connecting is, so the
+// next download does not pay for the same silence again.
+func TestDownloadUnansweredRequestCoolsTheSourceDown(t *testing.T) {
+	silent, _ := unansweredServer(t, func(http.ResponseWriter) {})
+	c := newTestClient(staticMirrors{})
+	c.stallTimeout = 50 * time.Millisecond
+	src := stubSource{name: "silent", supports: true, resolved: Resolved{FileURL: silent.URL + "/file"}}
+	other := stubSource{name: "other", supports: true}
+	c.sources = []DownloadSource{src}
+
+	ctx := hangGuard(t)
+	_, err := c.DownloadItem(ctx, Item{MD5: testMD5}, t.TempDir(), "out.pdf")
+	if !errors.Is(err, ErrSourceUnavailable) {
+		t.Errorf("err = %v, want it tagged ErrSourceUnavailable", err)
+	}
+	if err == nil || !strings.Contains(err.Error(), silent.URL) {
+		t.Errorf("err = %v, want it to name the host that stayed silent", err)
+	}
+	got := c.eligibleSources(ctx, Item{MD5: testMD5}, []DownloadSource{src, other})
+	if len(got) != 1 || got[0].Name() != "other" {
+		t.Errorf("eligible sources = %v, want only %q while the silent one cools down", got, "other")
+	}
+}
+
+// TestDownloadCanceledWhileUnanswered verifies that a caller who gives up while
+// the host is silent is told so, promptly, and not that the host stalled.
+func TestDownloadCanceledWhileUnanswered(t *testing.T) {
+	for _, host := range unansweredHosts {
+		t.Run(host.name, func(t *testing.T) {
+			silent, hits := unansweredServer(t, host.serve)
+			c := newTestClient(staticMirrors{})
+			c.stallTimeout = time.Minute
+			c.sources = []DownloadSource{stubSource{name: "silent", supports: true, resolved: Resolved{FileURL: silent.URL + "/file"}}}
+
+			ctx, cancel := context.WithCancel(hangGuard(t))
+			errc := make(chan error, 1)
+			go func() {
+				_, err := c.DownloadItem(ctx, Item{MD5: testMD5}, t.TempDir(), "out.pdf")
+				errc <- err
+			}()
+			for hits.Load() == 0 && ctx.Err() == nil {
+				time.Sleep(time.Millisecond)
+			}
+			cancel()
+
+			err := <-errc
+			if !errors.Is(err, context.Canceled) {
+				t.Errorf("err = %v, want context.Canceled", err)
+			}
+			if errors.Is(err, errStalled) || errors.Is(err, ErrSourceUnavailable) {
+				t.Errorf("err = %v, which blames the host for the caller's cancellation", err)
+			}
+		})
+	}
+}
+
+// TestDownloadSlowRedirectChainCompletes verifies that the window is measured
+// from the last thing that happened and not from the start of the request: a
+// chain whose every hop answers inside the window is followed to its end even
+// though the hops add up to well over it.
+func TestDownloadSlowRedirectChainCompletes(t *testing.T) {
+	const (
+		hops   = 4
+		window = 600 * time.Millisecond
+		delay  = window / 3
+	)
+	payload := []byte("%PDF-1.4 at the end of the chain")
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		time.Sleep(delay)
+		hop, _ := strconv.Atoi(strings.TrimPrefix(r.URL.Path, "/"))
+		if hop < hops {
+			http.Redirect(w, r, "/"+strconv.Itoa(hop+1), http.StatusFound)
+			return
+		}
+		_, _ = w.Write(payload)
+	}))
+	defer srv.Close()
+
+	c := newTestClient(staticMirrors{})
+	c.stallTimeout = window
+	c.sources = []DownloadSource{stubSource{name: "slow", supports: true, resolved: Resolved{FileURL: srv.URL + "/0"}}}
+
+	started := time.Now()
+	res, err := c.DownloadItem(hangGuard(t), Item{MD5: testMD5}, t.TempDir(), "out.pdf")
+	if err != nil {
+		t.Fatalf("a chain that keeps answering should be followed, error = %v", err)
+	}
+	if elapsed := time.Since(started); elapsed <= window {
+		t.Fatalf("the chain took %v, which is inside the %v window: the test proves nothing", elapsed, window)
+	}
+	if res.SizeBytes != int64(len(payload)) {
+		t.Errorf("SizeBytes = %d, want %d", res.SizeBytes, len(payload))
+	}
+}
+
+// TestStallGuardIgnoresTheReader verifies that only the wait for the host is
+// timed. What this side does between two reads is not a stall: re-hashing the
+// partial before a resumed transfer continues, or a slow disk, can take longer
+// than the window while the host is ready to send.
+func TestStallGuardIgnoresTheReader(t *testing.T) {
+	const window = 50 * time.Millisecond
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte("abcdef"))
+	}))
+	defer srv.Close()
+	c := newTestClient(staticMirrors{})
+	c.stallTimeout = window
+
+	resp, err := c.fetchFile(hangGuard(t), srv.URL, 0, nil)
+	if err != nil {
+		t.Fatalf("fetchFile() error = %v", err)
+	}
+	defer resp.Body.Close()
+	head := make([]byte, 3)
+	if _, err = io.ReadFull(resp.Body, head); err != nil {
+		t.Fatalf("first read error = %v", err)
+	}
+	time.Sleep(3 * window)
+	rest, err := io.ReadAll(resp.Body)
+	if err != nil {
+		t.Fatalf("read after a pause on this side error = %v, want the rest of the body", err)
+	}
+	if got := string(head) + string(rest); got != "abcdef" {
+		t.Errorf("body = %q, want %q", got, "abcdef")
 	}
 }

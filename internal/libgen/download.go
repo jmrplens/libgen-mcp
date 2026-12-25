@@ -11,6 +11,7 @@ import (
 	"io"
 	"mime"
 	"net/http"
+	"net/http/httptrace"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -199,9 +200,10 @@ type DownloadResult struct {
 var errIntegrityCheckFailed = errors.New("integrity check failed: MD5 mismatch")
 
 // errStartFailed marks the errors that the staged start-retry schedule retries:
-// a resolve error, a connection error, a non-2xx status, or a 2xx response that
-// yields no first byte. Once bytes flow the download is "begun" and later
-// failures (HTML page, size cap, stall, short read, MD5 mismatch) are returned
+// a resolve error, a connection error, a host that takes the request and does not
+// answer within the stall window, a non-2xx status, or a 2xx response that yields
+// no first byte. Once bytes flow the download is "begun" and later failures (HTML
+// page, size cap, a stall from there on, short read, MD5 mismatch) are returned
 // unwrapped so start-retries do not fire for them.
 var errStartFailed = errors.New("could not begin the download")
 
@@ -210,8 +212,9 @@ var errStartFailed = errors.New("could not begin the download")
 // within the full retry schedule. Its message guides the model on how to recover.
 var errDownloadCouldNotStart = errors.New("download could not be started after the retry schedule (resolve/connect/first-byte kept failing); you can retry now, retry later once the mirror recovers, or ask the user how they want to proceed")
 
-// errStalled is returned when a streaming download receives no bytes for the
-// configured stall window. The partial is kept so a later call can resume.
+// errStalled is returned when a download receives nothing from its host for the
+// configured stall window. Before the first byte it is a start failure like any
+// other (see startErr); after it, the partial is kept so a later call can resume.
 var errStalled = errors.New("download stalled: no bytes received within the stall timeout")
 
 // startErr wraps err as a start-phase failure (one the start-retry schedule
@@ -730,15 +733,9 @@ func (c *Client) streamResolved(ctx context.Context, src DownloadSource, req dow
 	base := mirrorOf(resolved.FileURL)
 	resumeFrom := partialSize(partPath)
 
-	// Derive a cancelable context for this transfer: the stall guard cancels it
-	// when no bytes arrive within the window, which unblocks the in-flight body
-	// read. Caller cancellation still propagates through it as well.
-	streamCtx, cancel := context.WithCancelCause(ctx)
-	defer cancel(nil)
-
-	resp, err := c.fetchFile(streamCtx, resolved.FileURL, resumeFrom, resolved.Header)
+	resp, err := c.fetchFile(ctx, resolved.FileURL, resumeFrom, resolved.Header)
 	if err != nil {
-		return nil, startErr(err) // connection error: retryable
+		return nil, startErr(err) // connection error or no answer: retryable
 	}
 	defer resp.Body.Close()
 
@@ -780,9 +777,9 @@ func (c *Client) streamResolved(ctx context.Context, src DownloadSource, req dow
 		return nil, derr
 	}
 	dest := filepath.Join(req.dir, name)
-	// Bytes are flowing: guard the stream against stalls (no wall-clock cap), then
-	// stream to the partial. A stall aborts via streamCtx and keeps the .part.
-	n, saved, err := c.streamToPartAndVerify(partPath, dest, req.item.MD5, c.guardStall(body, cancel), streamOpts{
+	// Bytes are flowing: stream them to the partial, with no wall-clock cap. The
+	// body fails with errStalled if they stop, and the .part is kept.
+	n, saved, err := c.streamToPartAndVerify(partPath, dest, req.item.MD5, body, streamOpts{
 		resume: resume, existingSize: resumeFrom, contentLength: resp.ContentLength,
 		total: totalLen, verify: resolved.VerifyMD5, progress: req.onProgress,
 	})
@@ -817,49 +814,102 @@ func (c *Client) sniffStart(body *bufio.Reader, resume bool) string {
 	return sniffExt(head)
 }
 
-// guardStall wraps r in a stall-detecting reader when a stall timeout is
-// configured. The reader cancels the transfer (via cancel) when no bytes arrive
-// within the window, aborting the in-flight body read; a non-positive timeout
-// leaves r unwrapped so slow-but-progressing transfers are never capped by a
-// wall-clock deadline.
-func (c *Client) guardStall(r io.Reader, cancel context.CancelCauseFunc) io.Reader {
+// doGuarded sends req on the download client, which has no timeout of its own,
+// and bounds every wait for the host with the stall window: the wait for an
+// answer here, and each wait for bytes through the body it returns. It reports a
+// window that ran out as errStalled. A non-positive window sends the request
+// unguarded.
+//
+// The window is re-armed when a request goes looking for a connection and when it
+// gets one, and net/http does both again for every redirect it follows, so a
+// chain is cut only if one hop goes silent and never for being long. That is why
+// this is not http.Transport.ResponseHeaderTimeout: net/http reads the body of a
+// redirect before it follows it, and that setting does not cover the read.
+func (c *Client) doGuarded(req *http.Request) (*http.Response, error) {
 	if c.stallTimeout <= 0 {
-		return r
+		return c.dl.Do(req)
 	}
-	return &stallReader{r: r, timeout: c.stallTimeout, cancel: cancel}
+	ctx, cancel := context.WithCancelCause(req.Context())
+	guard := &stallGuard{timeout: c.stallTimeout, cancel: cancel, callerErr: req.Context().Err}
+	guard.arm()
+	resp, err := c.dl.Do(req.WithContext(httptrace.WithClientTrace(ctx, &httptrace.ClientTrace{
+		GetConn: func(string) { guard.arm() },
+		GotConn: func(httptrace.GotConnInfo) { guard.arm() },
+	})))
+	guard.timer.Stop()
+	if err == nil && guard.stalled.Load() {
+		// Answered as the window ran out: the context is already canceled, so the
+		// body could not be read.
+		_ = resp.Body.Close()
+		err = errStalled
+	}
+	if err != nil {
+		cancel(nil)
+		return nil, guard.explain(err)
+	}
+	resp.Body = &stallBody{ReadCloser: resp.Body, guard: guard}
+	return resp, nil
 }
 
-// stallReader enforces a progress-resetting read deadline: the timer is armed for
-// timeout at the start of each Read and re-armed on the next, so a transfer is
-// aborted only when NO bytes arrive within the window — never for being slow.
-// When the timer fires it records the stall and cancels the transfer context
-// (via cancel) with errStalled, which unblocks the underlying body read; the
-// resulting error is reported as errStalled so callers see a clear stall rather
-// than a bare context cancellation.
-type stallReader struct {
-	r       io.Reader
+// stallGuard is a progress-resetting deadline on one request: when it is armed
+// and nothing arms or stops it again within timeout, it records the stall and
+// cancels the request's context with errStalled, which unblocks whatever was
+// waiting on the host. It never fires for being slow, only for silence.
+type stallGuard struct {
 	timeout time.Duration
 	cancel  context.CancelCauseFunc
-	timer   *time.Timer
-	stalled atomic.Bool
+	// callerErr reports whether the caller itself has given up, and why.
+	callerErr func() error
+	timer     *time.Timer
+	stalled   atomic.Bool
 }
 
-// Read forwards to the wrapped reader while keeping the stall timer armed, and
-// translates a stall-triggered cancellation into errStalled.
-func (s *stallReader) Read(p []byte) (int, error) {
-	if s.timer == nil {
-		s.timer = time.AfterFunc(s.timeout, func() { s.stalled.Store(true); s.cancel(errStalled) })
-	} else {
-		s.timer.Reset(s.timeout)
+// arm starts the window, or starts it again from now.
+func (g *stallGuard) arm() {
+	if g.timer == nil {
+		g.timer = time.AfterFunc(g.timeout, func() { g.stalled.Store(true); g.cancel(errStalled) })
+		return
 	}
-	n, err := s.r.Read(p)
+	g.timer.Reset(g.timeout)
+}
+
+// explain returns the error to report for a failure under the guard: errStalled
+// when the guard is what ended the wait, rather than the bare context error that
+// surfaces, and the caller's own error when the caller gave up as well.
+func (g *stallGuard) explain(err error) error {
+	if !g.stalled.Load() {
+		return err
+	}
+	if callerErr := g.callerErr(); callerErr != nil {
+		return callerErr
+	}
+	return errStalled
+}
+
+// stallBody is a response body read under its request's stallGuard. The window
+// runs only while a Read waits for the host. What the reader does between two of
+// them, such as re-hashing a partial or writing to a slow disk, is not a stall.
+type stallBody struct {
+	io.ReadCloser
+	guard *stallGuard
+}
+
+// Read forwards to the body with the window armed.
+func (b *stallBody) Read(p []byte) (int, error) {
+	b.guard.arm()
+	n, err := b.ReadCloser.Read(p)
+	b.guard.timer.Stop()
 	if err != nil {
-		s.timer.Stop()
-		if s.stalled.Load() {
-			return n, errStalled
-		}
+		err = b.guard.explain(err)
 	}
 	return n, err
+}
+
+// Close closes the body and releases the request's context.
+func (b *stallBody) Close() error {
+	err := b.ReadCloser.Close()
+	b.guard.cancel(nil)
+	return err
 }
 
 // resumeDecision inspects the download response against the bytes already on disk
@@ -966,7 +1016,9 @@ func parseContentRangeStart(header string) (start int64, ok bool) {
 // fetchFile issues the download GET, waiting on the rate limiter first. Any
 // source-supplied headers are applied on top of the default User-Agent. When
 // resumeFrom > 0 it adds a Range header so the CDN can continue an interrupted
-// download from that offset. The caller owns closing the returned body.
+// download from that offset. Neither the wait for the response nor any read of its
+// body outlasts the stall window without progress (see doGuarded). The caller owns
+// closing the returned body.
 func (c *Client) fetchFile(ctx context.Context, fileURL string, resumeFrom int64, header http.Header) (*http.Response, error) {
 	if werr := c.limiter.Wait(ctx); werr != nil {
 		return nil, werr
@@ -985,7 +1037,13 @@ func (c *Client) fetchFile(ctx context.Context, fileURL string, resumeFrom int64
 	if resumeFrom > 0 {
 		req.Header.Set("Range", "bytes="+strconv.FormatInt(resumeFrom, 10)+"-")
 	}
-	resp, err := c.dl.Do(req) // c.dl has no global timeout: long downloads are governed by ctx
+	resp, err := c.doGuarded(req)
+	if errors.Is(err, errStalled) {
+		// The host never answered, which is the failure a dial timeout reports, so it
+		// is classified the same way: this source is set aside for the next download
+		// instead of costing it another window.
+		return nil, unavailable(fmt.Errorf("no answer from %s: %w", mirrorOf(fileURL), err))
+	}
 	if err != nil {
 		// What Anna's member API hands back is a time-limited presigned URL, so the
 		// URL this failed on is itself a working credential: it is redacted before

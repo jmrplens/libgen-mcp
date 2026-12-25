@@ -1156,6 +1156,15 @@ func TestDefaultActionTimeoutExceedsTheBoundsBeneathIt(t *testing.T) {
 			"either raise it or write down why this margin is enough", DefaultActionTimeout, worstResolve)
 	}
 
+	// A host that takes the request and never answers costs a stall window on every
+	// attempt: one per source, and the whole schedule on the last.
+	attempts := len(KnownSources) + len(defaults.DownloadStartRetryWaits)
+	worstSilence := retrySchedule + time.Duration(attempts)*(defaults.ResolveBudget+defaults.DownloadStallTimeout)
+	if DefaultActionTimeout <= worstSilence {
+		t.Errorf("DefaultActionTimeout is %v but %d attempts at hosts that never answer take %v; "+
+			"the cap would end the call before the last source had its turn", DefaultActionTimeout, attempts, worstSilence)
+	}
+
 	// The other side: the cap is only worth having if it bounds a transfer the
 	// stall guard cannot, which means it must be many stall windows long. A cap
 	// near the stall window would end healthy slow transfers instead.

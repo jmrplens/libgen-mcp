@@ -96,9 +96,10 @@ type Config struct {
 	//
 	// It is the only wall clock on a call. ResolveBudget bounds one source's
 	// attempt to turn an item into a URL, and DownloadStallTimeout ends a
-	// transfer that has stopped — neither ends one that is merely slow, and a
-	// mirror trickling below the stall window holds a concurrent-download slot
-	// indefinitely. See DefaultActionTimeout for where the default comes from.
+	// transfer whose host has gone silent — neither ends one that is merely
+	// slow, and a mirror trickling below the stall window holds a
+	// concurrent-download slot indefinitely. See DefaultActionTimeout for where
+	// the default comes from.
 	ActionTimeout time.Duration
 	// StdioMaxLineBytes bounds one inbound JSON-RPC line on the stdio
 	// transport. LIBGEN_MCP_STDIO_MAX_LINE_BYTES, a byte count.
@@ -128,9 +129,13 @@ type Config struct {
 	// a comma-separated list of Go durations. len(waits) waits means len(waits)+1
 	// attempts. Default: 5s,5s,5s,10s,10s,10s,15s (8 attempts over ~60s).
 	DownloadStartRetryWaits []time.Duration
-	// DownloadStallTimeout is the progress-resetting stall window while streaming: a
-	// download is aborted only when NO bytes arrive for this long, never merely for
-	// being slow. LIBGEN_MCP_DOWNLOAD_STALL_TIMEOUT, a Go duration. Default: 60s.
+	// DownloadStallTimeout is how long a download waits on a host that sends
+	// nothing. It covers the wait for the response, one window for the request and
+	// each redirect hop, and then every gap in the body, and it resets on each
+	// received byte: a download is aborted only when NO bytes arrive for this long,
+	// never merely for being slow. Before the first byte it is a failure to start,
+	// which the retry schedule and the next source handle.
+	// LIBGEN_MCP_DOWNLOAD_STALL_TIMEOUT, a Go duration. Default: 60s.
 	DownloadStallTimeout time.Duration
 	// ReadMaxChars is the max characters the read tool returns per call by
 	// default, used when a call omits max_chars. LIBGEN_MCP_READ_MAX_CHARS.
@@ -359,9 +364,14 @@ var KnownSources = []string{
 // is the only bound, and it is not a wall clock: a mirror delivering one byte
 // every fifty-nine seconds runs forever.
 //
+// Hosts that take the request and never answer cost one stall window per attempt
+// on top. With every source in front silent and the last one silent until its
+// final retry, that is twenty-eight attempts at 30s of resolving and 60s of
+// waiting, plus the schedule: about forty-three minutes, still inside the hour.
+//
 // An hour is over five times the worst legitimate resolve, so no call that was
 // going to succeed reaches it, and it is sixty stall windows, so a trickle is
-// bounded. TestDefaultActionTimeoutExceedsTheBoundsBeneathIt pins both
+// bounded. TestDefaultActionTimeoutExceedsTheBoundsBeneathIt pins these
 // inequalities, because a later change to the retry schedule or the resolve
 // budget could otherwise make this cap the binding constraint without anybody
 // noticing.
