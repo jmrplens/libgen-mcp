@@ -636,6 +636,28 @@ func TestGetDetailsToolBadMD5(t *testing.T) {
 	}
 }
 
+// TestGetDetailsBadMD5AsksNoIndex verifies the "before any lookup" half: neither
+// the catalog nor Anna's Archive, which is asked after a catalog failure, sees a
+// malformed md5.
+func TestGetDetailsBadMD5AsksNoIndex(t *testing.T) {
+	var asked atomic.Int32
+	index := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		asked.Add(1)
+		w.WriteHeader(http.StatusNotFound)
+	}))
+	t.Cleanup(index.Close)
+
+	cfg := &config.Config{DownloadDir: t.TempDir(), Timeout: 5 * time.Second, RateRPS: 1000, RateBurst: 100, RetryAttempts: 1}
+	handler := detailsHandler(libgen.New(staticMirrors{index.URL}, cfg), cfg, staticMirrors{index.URL})
+	_, _, err := handler(t.Context(), nil, DetailsInput{MD5: "not-a-valid-md5"})
+	if err == nil || !strings.Contains(err.Error(), "32-char hex") {
+		t.Errorf("err = %v, want the md5 refused for its shape", err)
+	}
+	if got := asked.Load(); got != 0 {
+		t.Errorf("the indexes were asked %d times, want 0", got)
+	}
+}
+
 // TestDownloadToolBadMD5 verifies the tool rejects a syntactically invalid md5.
 func TestDownloadToolBadMD5(t *testing.T) {
 	session := newSession(t)

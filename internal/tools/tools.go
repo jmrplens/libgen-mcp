@@ -1691,6 +1691,10 @@ func lookupDetails(ctx context.Context, c *libgen.Client, cfg *config.Config, an
 	switch {
 	case countKeys(in.MD5, in.ID, in.DOI, in.Citation) != 1:
 		return DetailsOutput{}, errOneIdentifier
+	case in.MD5 != "" && !md5Re.MatchString(in.MD5):
+		// Refused here rather than by the catalog lookup, whose failures go on
+		// to ask Anna's Archive: no index has a record under a malformed md5.
+		return DetailsOutput{}, errors.New("md5 must be a 32-char hex string")
 	case in.MD5 != "":
 		out, err := detailsByMD5(ctx, c, in.MD5)
 		if err != nil {
@@ -2011,11 +2015,8 @@ func enrichmentNextStep(e *libgen.Enrichment) string {
 	return "When you answer, include the external metadata found (via Crossref): " + strings.Join(parts, ", ") + "."
 }
 
-// detailsByMD5 validates the md5 and returns the file plus its related edition.
+// detailsByMD5 returns the file with the given md5 plus its related edition.
 func detailsByMD5(ctx context.Context, c *libgen.Client, md5 string) (DetailsOutput, error) {
-	if !md5Re.MatchString(md5) {
-		return DetailsOutput{}, errors.New("md5 must be a 32-char hex string")
-	}
 	file, edition, err := c.DetailsByMD5(ctx, strings.ToLower(md5))
 	if err != nil {
 		return DetailsOutput{}, err
