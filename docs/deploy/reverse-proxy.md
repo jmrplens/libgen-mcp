@@ -13,18 +13,18 @@ says what a proxy needs and does not repeat it.
 
 ## What the proxy has to do
 
-| Requirement                                                            | Without it                                                                                                                                              | Server side                                                                                        |
-| ---------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------- |
-| Forward the client's `Host`, and declare that name to the server       | `403` with a JSON-RPC error `-40300`: `the Host header names a host this deployment does not serve`                                                     | `--public-url https://mcp.example.org`, or `--trusted-proxies` naming the proxy                    |
-| Do not buffer the response                                             | Progress notifications of a long call arrive all at once, when the call ends                                                                            | Every `text/event-stream` response carries `X-Accel-Buffering: no`                                 |
-| A read timeout longer than the longest call                            | The proxy cuts a call that is still running, with a `504` or a reset                                                                                    | A call may run up to `LIBGEN_MCP_ACTION_TIMEOUT` (`1h`)                                            |
-| HTTP/1.1 or HTTP/2 to the upstream                                     | HTTP/1.0 has no chunked encoding, so a stream cannot be relayed as it is written                                                                        | Accepts both                                                                                       |
-| Put the client's address in a header, and name the proxy               | Every caller is charged as the proxy: one rate-limit bucket, one in-flight count and one `user.hash` for everybody                                      | `--trusted-proxies` and `--trusted-proxy-header`, both or neither                                  |
-| Add no CORS headers of its own                                         | Two `Access-Control-Allow-Origin` values, which a browser rejects. A proxy that answers `OPTIONS` itself also grants preflights the server would refuse | `--trusted-origins` decides, and the server answers the preflight                                  |
-| A body limit at or above the server's                                  | nginx's default of 1 MiB refuses a request the server would take                                                                                        | `--max-request-body-bytes`, default 4 MiB, answered `413`                                          |
-| Forward a path prefix only with `--http-path`                          | `404` for every route                                                                                                                                   | `--http-path /libgen` mounts the endpoint, `/mcp`, `/health` and the cards under it                |
-| Probe `GET /health`                                                    | A balancer that never asks cannot see a drain                                                                                                           | `200` while serving, `503` with `{"status":"draining"}` during `--drain-delay`, any `Host` or none |
-| Terminate TLS, or verify the server's certificate when the server does | Plain text on the wire, or a proxy that trusts any certificate                                                                                          | `--tls-cert` and `--tls-key` to terminate in the process                                           |
+| Requirement                                                                             | Without it                                                                                                                                              | Server side                                                                                                 |
+| --------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------- |
+| Forward the client's `Host`, and declare that name to the server                        | `403` with a JSON-RPC error `-40300`: `the Host header names a host this deployment does not serve`                                                     | `--public-url https://mcp.example.org`, or `--trusted-proxies` naming the proxy                             |
+| Do not buffer the response                                                              | Progress notifications of a long call arrive all at once, when the call ends                                                                            | Every `text/event-stream` response carries `X-Accel-Buffering: no`                                          |
+| A read timeout above 25 seconds, or longer than the longest call with `--json-response` | The proxy cuts a call that is still running, with a `504` or a reset                                                                                    | A silent stream carries a comment every 25 seconds. A call may run up to `LIBGEN_MCP_ACTION_TIMEOUT` (`1h`) |
+| HTTP/1.1 or HTTP/2 to the upstream                                                      | HTTP/1.0 has no chunked encoding, so a stream cannot be relayed as it is written                                                                        | Accepts both                                                                                                |
+| Put the client's address in a header, and name the proxy                                | Every caller is charged as the proxy: one rate-limit bucket, one in-flight count and one `user.hash` for everybody                                      | `--trusted-proxies` and `--trusted-proxy-header`, both or neither                                           |
+| Add no CORS headers of its own                                                          | Two `Access-Control-Allow-Origin` values, which a browser rejects. A proxy that answers `OPTIONS` itself also grants preflights the server would refuse | `--trusted-origins` decides, and the server answers the preflight                                           |
+| A body limit at or above the server's                                                   | nginx's default of 1 MiB refuses a request the server would take                                                                                        | `--max-request-body-bytes`, default 4 MiB, answered `413`                                                   |
+| Forward a path prefix only with `--http-path`                                           | `404` for every route                                                                                                                                   | `--http-path /libgen` mounts the endpoint, `/mcp`, `/health` and the cards under it                         |
+| Probe `GET /health`                                                                     | A balancer that never asks cannot see a drain                                                                                                           | `200` while serving, `503` with `{"status":"draining"}` during `--drain-delay`, any `Host` or none          |
+| Terminate TLS, or verify the server's certificate when the server does                  | Plain text on the wire, or a proxy that trusts any certificate                                                                                          | `--tls-cert` and `--tls-key` to terminate in the process                                                    |
 
 The rest of this section says why each row holds. The configurations follow it.
 
@@ -50,17 +50,18 @@ served. A unix-socket listener names no host and is exempt. The rule in full is 
 A `tools/call` answers with a server-sent event stream when the client accepts one, which every
 streamable HTTP client does. Two properties of that stream decide the proxy settings:
 
-- **Nothing is written until the call has something to say.** The status line and the headers
-  go out with the first event: a progress notification for a transfer, or the result. A search
-  queued behind the outbound rate limit, or waiting on a slow mirror, sends no byte at all until
-  it finishes. Measured against the server directly, a search held 35 seconds by a slow mirror
-  sent its first byte at 35.0 seconds, and it arrived the same way through every proxy tested
-  below. The proxy's read timeout therefore has to cover the whole call,
-  not a gap between events. `LIBGEN_MCP_ACTION_TIMEOUT` (default `1h`) is what ends a call, so a
-  one-hour proxy timeout matches it.
-- **Once a stream has started, it is never silent for long.** The server writes a
-  `: keep-alive` comment after 25 seconds without an event, so a stream that is open is never
-  idle long enough for an idle timeout on the path to close it.
+- **The answer can take 25 seconds to start.** The status line and the headers go out with the
+  first thing written: a progress notification for a transfer, the result, or, when the call has
+  had nothing to say for 25 seconds, a comment that keeps the stream alive. Measured against the
+  server directly, a search held 30 seconds by a slow mirror sent its first byte at 25.0 seconds.
+- **A stream is never silent for longer than that.** The comment is repeated after every 25
+  seconds without an event, so a read timeout above 25 seconds never closes a stream that is
+  still working.
+
+With `--json-response` neither holds: the body is written once, when the call ends, so the
+proxy's read timeout has to cover the whole call. `LIBGEN_MCP_ACTION_TIMEOUT` (default `1h`) is
+what ends a call, and the one-hour timeouts below match it, so each configuration serves both
+modes.
 
 Buffering defeats the point of the stream: `download` and `read` report progress while bytes
 move, and a buffering proxy delivers every notification at once, after the transfer. The server
@@ -563,9 +564,10 @@ libgen-mcp --http 127.0.0.1:8080 \
 `cloudflared tunnel ingress validate` and `cloudflared tunnel ingress rule`, not served through
 Cloudflare's edge. One limit matters more here than anywhere else: Cloudflare documents that a
 proxied request whose origin has not started answering within 100 seconds fails with a `524`
-on plans other than Enterprise. Since the server sends nothing until a call's first event, a
-call that waits longer than that, such as a search queued behind the outbound rate limit, fails
-at Cloudflare while the server goes on working on it.
+on plans other than Enterprise. A stream starts within 25 seconds, so it stays clear of that
+limit. Under `--json-response` nothing is sent until the call ends, so a call that takes longer,
+such as a search queued behind the outbound rate limit, fails at Cloudflare while the server
+goes on working on it.
 
 ## How these configurations were tested
 

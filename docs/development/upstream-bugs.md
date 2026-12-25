@@ -33,9 +33,9 @@ something unrelated or nothing.
 
 ## Summary
 
-| #   | Project | Issue                                                                                                               | Reported                                                                                                             | In review                                                                                                         | Merged              | Blocking                 | Workaround                          |
-| --- | ------- | ------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------- | ------------------- | ------------------------ | ----------------------------------- |
-| 1   | go-sdk  | [A tool result a middleware makes carries no `resultType`](#a-tool-result-a-middleware-makes-carries-no-resulttype) | Yes, by another user, [modelcontextprotocol/go-sdk#1225](https://github.com/modelcontextprotocol/go-sdk/issues/1225) | Yes, theirs, [modelcontextprotocol/go-sdk#1226](https://github.com/modelcontextprotocol/go-sdk/pull/1226), merged | **Yes, unreleased** | No, but it breaks a MUST | Yes, until the bump that carries it |
+| #   | Project | Issue                                                                                                               | Reported                                                                                                             | In review                                                                                                         | Merged             | Blocking                | Workaround                      |
+| --- | ------- | ------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------- | ------------------ | ----------------------- | ------------------------------- |
+| 1   | go-sdk  | [A tool result a middleware makes carries no `resultType`](#a-tool-result-a-middleware-makes-carries-no-resulttype) | Yes, by another user, [modelcontextprotocol/go-sdk#1225](https://github.com/modelcontextprotocol/go-sdk/issues/1225) | Yes, theirs, [modelcontextprotocol/go-sdk#1226](https://github.com/modelcontextprotocol/go-sdk/pull/1226), merged | Yes, in **v1.9.0** | No, but it broke a MUST | Retired with the bump to v1.9.1 |
 
 ## go-sdk
 
@@ -48,28 +48,25 @@ something unrelated or nothing.
 - **In review**: yes, theirs,
   [modelcontextprotocol/go-sdk#1226](https://github.com/modelcontextprotocol/go-sdk/pull/1226),
   merged as e40f35d.
-- **Merged**: **yes, unreleased.** v1.8.0 is tagged four commits before the
-  merge, so the v1.8.0 this module builds against does not carry it. v1.8.0 was
-  still the newest tag on 2026-10-01.
-- **Blocking**: no client is known to refuse the unlabeled result, but it
-  breaks a MUST. Revision 2026-07-28 requires `resultType` on every result, and
+- **Merged**: yes, in **v1.9.0**. v1.8.0 is tagged four commits before the
+  merge and does not carry it. This module builds against v1.9.1.
+- **Blocking**: no client was known to refuse the unlabeled result, but it
+  broke a MUST. Revision 2026-07-28 requires `resultType` on every result, and
   its rule that a client reads an absent field as `complete` covers only a
   server implementing an earlier revision.
-- **Workaround**: yes. `toolutil.RefusalResult` is handed the request it is
-  refusing and, when that request names 2026-07-28 or later in its `_meta`,
-  builds the refusal with `resultType: "complete"`. The SDK keeps the field
-  unexported, so the refusal is written in its wire form and read back through
-  `CallToolResult.UnmarshalJSON`, which is the one public way to set it. An
-  earlier revision gets no field, which is what the SDK sends such a client
-  from its own dispatcher. The bump to the first tag carrying e40f35d retires
-  the workaround: `TestSDKLeavesAMiddlewareMadeToolResultUnlabeled` in
-  `internal/toolutil` fails on that bump and says what to delete.
+- **Workaround**: retired with the bump to v1.9.1. Up to 2.1.0
+  `toolutil.RefusalResult` was handed the request it was refusing and, when
+  that request named 2026-07-28 or later in its `_meta`, built the refusal with
+  `resultType: "complete"`. The SDK keeps the field unexported, so the refusal
+  was written in its wire form and read back through
+  `CallToolResult.UnmarshalJSON`, the one public way to set it. The function
+  now returns the plain result, and the SDK labels it.
 
-**What**: go-sdk v1.8.0 labels a `tools/call` result only inside its own tool
+**What**: go-sdk v1.8.0 labeled a `tools/call` result only inside its own tool
 dispatcher (`handleMultiRoundTripResult`, called from `Server.callTool`),
 because such a result can also be `input_required`. The result types that can
-only ever be complete are labeled after the middleware chain returns
-(`setCompleteResultType`), and `CallToolResult` is not one of them. Two
+only ever be complete were labeled after the middleware chain returned
+(`setCompleteResultType`), and `CallToolResult` was not one of them. Two
 middlewares here answer a `tools/call` before the dispatcher runs: the rate
 limiter (`internal/toolutil/rate_limit.go`) and the per-caller ceiling on
 downloads and reads (`cmd/server/ceiling.go`). Both use `RefusalResult`, so
@@ -79,13 +76,16 @@ before the workaround both refusals reached a 2026-07-28 client without
 **How we found it**: porting the pin the sibling project gitlab-mcp-server
 keeps for the same defect. That project pins the absence and takes no
 workaround, on the ground that the field cannot be set from outside the SDK.
-The JSON round-trip above can, so this server conforms now instead.
+The JSON round-trip above could, so this server conformed before the fix was
+released.
 
 **Tested by**: `TestRateLimitedToolCall_ResultTypeFollowsTheRevision` in
 `test/e2e/http` drives the real binary at both revisions and asserts that the
 limiter's refusal carries the same `resultType` as the call the dispatcher
 served before it. It failed on the code before the workaround, with the
-refusal's `resultType` absent at 2026-07-28. The ceiling's refusal is covered
-by `TestTheCeilingRefusalCarriesResultTypeAtTheModernRevision` in
-`cmd/server`, because reaching the ceiling over the wire needs a download held
-in flight against a mirror.
+refusal's `resultType` absent at 2026-07-28, and passes without the workaround
+on v1.9.1. `TestARefusalAMiddlewareMakesIsLabeledOnTheWire` in
+`internal/toolutil` holds the SDK to it on a bare server whose middleware
+answers with `RefusalResult`, which is what the ceiling's refusal is too:
+reaching the ceiling over the wire needs a download held in flight against a
+mirror. Either test fails if an SDK release stops labeling such a result.

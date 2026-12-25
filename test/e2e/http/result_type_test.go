@@ -4,13 +4,17 @@
 // middleware makes rather than the SDK's tool dispatcher.
 //
 // Revision 2026-07-28 says a server implementing it MUST include resultType on
-// every result. go-sdk v1.8.0 sets it on a tools/call result only inside its
-// own tool dispatcher, and the rate limiter answers a refused call before that
-// dispatcher runs, so until toolutil.RefusalResult labeled its own refusals
-// every rate-limited tools/call at 2026-07-28 went out without the field. The
-// schema's rule that a client reads an absent resultType as complete covers
-// only a server implementing an earlier revision, so a client holding this
-// server to 2026-07-28 was entitled to reject the refusal. See
+// every result. Up to go-sdk v1.8.0 the SDK set it on a tools/call result only
+// inside its own tool dispatcher, and the rate limiter answers a refused call
+// before that dispatcher runs, so a refusal went out without the field unless
+// this server labeled it. The schema's rule that a client reads an absent
+// resultType as complete covers only a server implementing an earlier
+// revision, so a client holding this server to 2026-07-28 was entitled to
+// reject the refusal. go-sdk v1.9.0 labels what a middleware returns, and the
+// workaround is gone.
+//
+// This asserts the server's answer and not who labels it, so an SDK bump that
+// stopped labeling such a result fails here. See
 // docs/development/upstream-bugs.md.
 package httpe2e
 

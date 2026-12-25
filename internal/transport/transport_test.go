@@ -1,18 +1,31 @@
 package transport
 
 import (
+	"reflect"
 	"testing"
 	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
+// TestStreamKeepAliveFitsTwoFramesInAProxysIdleTimer holds the interval to what
+// it is chosen for, which the case table below cannot: it compares the constant
+// with itself. The SDK reads zero as its own 30 seconds, which puts the second
+// frame at the moment nginx gives up.
+func TestStreamKeepAliveFitsTwoFramesInAProxysIdleTimer(t *testing.T) {
+	const nginxProxyReadTimeout = 60 * time.Second
+	if StreamKeepAlive < time.Second || 2*StreamKeepAlive >= nginxProxyReadTimeout {
+		t.Errorf("StreamKeepAlive = %v, want at least a second and two of them inside %v", StreamKeepAlive, nginxProxyReadTimeout)
+	}
+}
+
 // TestStreamableHTTPMapsFlags verifies the flag-to-SDK-options mapping:
 // stateless defaults on (protocol 2026-07-28 requires it over HTTP), JSON
 // response, the body cap and the idle-session timeout follow their flags, client
 // aborts always propagate into handler contexts so in-flight mirror fetches are
 // canceled, and the SDK's own DNS-rebinding check is always off because this
-// server answers it itself.
+// server answers it itself. The keep-alive interval is this server's on every
+// shape.
 //
 // The zero session timeout is a case of its own rather than a corner of the
 // defaults row, because zero is what the SDK reads as "never close an idle
@@ -34,8 +47,14 @@ func TestStreamableHTTPMapsFlags(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
+			// On every shape, and stated by this server: left at zero the SDK
+			// would keep a POST's stream alive at an interval of its own.
+			tt.want.StreamKeepAlive = StreamKeepAlive
+
 			got := StreamableHTTP(tt.in)
-			if *got != tt.want {
+			// DeepEqual, since the SDK's options carry a callback field and a
+			// struct holding a func does not compare with ==.
+			if !reflect.DeepEqual(*got, tt.want) {
 				t.Errorf("StreamableHTTP(%+v) = %+v, want %+v", tt.in, *got, tt.want)
 			}
 		})

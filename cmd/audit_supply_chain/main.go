@@ -11,7 +11,7 @@ import (
 	"sort"
 	"strings"
 
-	yaml "go.yaml.in/yaml/v3"
+	yaml "go.yaml.in/yaml/v4"
 )
 
 // A pinned reference is owner/repo[/subpath]@<40 hex>. The trailing comment

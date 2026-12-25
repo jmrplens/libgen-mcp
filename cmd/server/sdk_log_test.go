@@ -7,7 +7,9 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/modelcontextprotocol/go-sdk/jsonrpc"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/jmrplens/libgen-mcp/v2/internal/logging"
@@ -268,6 +270,66 @@ func TestAComposedSDKMessageMovesOffTheMessage(t *testing.T) {
 	}
 	if !telemetry.ExportStrippedFields[telemetry.LogFieldSDKMessage] {
 		t.Errorf("%q is not on the export strip list", telemetry.LogFieldSDKMessage)
+	}
+}
+
+// TestWhatAClientWroteInACancellationIsStrippedOnExport drives the real SDK
+// with the notification that cancels a request, carrying a reason of the
+// client's own.
+//
+// The SDK logs the request id and the reason under names the export leg does
+// not strip. It writes them at DEBUG, which is below that leg's floor today, and
+// neither the level nor the floor is what should keep a client's text out of the
+// collector. They have to arrive under fields it strips, with stderr still
+// holding both.
+func TestWhatAClientWroteInACancellationIsStrippedOnExport(t *testing.T) {
+	_, records := sdkStream(t, slog.LevelDebug)
+
+	serverEnd, clientEnd := mcp.NewInMemoryTransports()
+	session, err := newCardTestServer().Connect(t.Context(), serverEnd, nil)
+	if err != nil {
+		t.Fatalf("server connect: %v", err)
+	}
+	t.Cleanup(func() { _ = session.Close() })
+	conn, err := clientEnd.Connect(t.Context())
+	if err != nil {
+		t.Fatalf("client connect: %v", err)
+	}
+	t.Cleanup(func() { _ = conn.Close() })
+
+	params := json.RawMessage(`{"requestId":"the-planted-id","reason":"the-planted-reason"}`)
+	if err = conn.Write(t.Context(), &jsonrpc.Request{Method: "notifications/" + "cancel" + "led", Params: params}); err != nil {
+		t.Fatalf("write the cancellation: %v", err)
+	}
+
+	var record map[string]any
+	found := false
+	for deadline := time.Now().Add(5 * time.Second); !found && time.Now().Before(deadline); {
+		if record, found = sdkRecord(records(), sdkPeerCanceled); !found {
+			time.Sleep(5 * time.Millisecond)
+		}
+	}
+	if !found {
+		t.Fatalf("the SDK wrote no %q record: %v", sdkPeerCanceled, records())
+	}
+	attrs := sdkGroup(t, record)
+	for field, want := range map[string]string{
+		telemetry.LogFieldClientRequestID:    "the-planted-id",
+		telemetry.LogFieldClientCancelReason: "the-planted-reason",
+	} {
+		t.Run(field, func(t *testing.T) {
+			if got := attrs[field]; got != want {
+				t.Errorf("sdk.%s = %v, want %q on stderr", field, got, want)
+			}
+			if !telemetry.ExportStrippedFields[field] {
+				t.Errorf("%q is not on the export strip list", field)
+			}
+		})
+	}
+	for key, value := range attrs {
+		if text, _ := value.(string); strings.Contains(text, "the-planted") && !telemetry.ExportStrippedFields[key] {
+			t.Errorf("sdk.%s = %q, a value the client wrote under a field the export leg carries", key, text)
+		}
 	}
 }
 
