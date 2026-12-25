@@ -447,6 +447,17 @@ var annasMirrorsFor = func(cfg *config.Config) MirrorLister {
 	return m
 }
 
+// SetAnnasMirrorsForTest makes every client and tool registration built after the
+// call use m as the Anna's Archive mirror list, and returns a restore func. It is
+// a test-only seam for callers in other packages, mirroring
+// SetEnrichBasesForTest: without it, registering the tools reads the mirror cache
+// of whoever runs the test, and asks the public catalog page when there is none.
+func SetAnnasMirrorsForTest(m MirrorLister) (restore func()) {
+	previous := annasMirrorsFor
+	annasMirrorsFor = func(*config.Config) MirrorLister { return m }
+	return func() { annasMirrorsFor = previous }
+}
+
 // AnnasMirrorLister builds the Anna's Archive mirror lister, exported so the
 // tools layer's discovery integration can share the same discovered mirrors
 // without importing internal/mirrors or rebuilding the manager.

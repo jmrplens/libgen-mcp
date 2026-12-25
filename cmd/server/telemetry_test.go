@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"net/url"
 	"os"
 	"os/exec"
@@ -23,6 +24,7 @@ import (
 	"github.com/jmrplens/libgen-mcp/v2/internal/logging"
 	"github.com/jmrplens/libgen-mcp/v2/internal/mirrors"
 	"github.com/jmrplens/libgen-mcp/v2/internal/netguard"
+	"github.com/jmrplens/libgen-mcp/v2/internal/netguard/netguardtest"
 	"github.com/jmrplens/libgen-mcp/v2/internal/telemetry"
 	"github.com/jmrplens/libgen-mcp/v2/internal/transport"
 )
@@ -189,7 +191,13 @@ func TestStartTelemetryAnnouncesWhereTheBatchesGo(t *testing.T) {
 // headers are both the operator's own configuration. What is this server's call
 // is not letting the mistake be silent.
 func TestStartTelemetryWarnsAboutAPlaintextCredential(t *testing.T) {
-	t.Setenv("OTEL_EXPORTER_OTLP_ENDPOINT", "http://collector.example.org:4318")
+	// The collector is named as one on somebody's network is, since a loopback one
+	// earns no warning, and the name resolves to a fixture: stopping exports what
+	// was logged.
+	collector := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
+	t.Cleanup(collector.Close)
+	netguardtest.AnswerLookups(t, netip.AddrFrom4([4]byte{127, 0, 0, 1}))
+	t.Setenv("OTEL_EXPORTER_OTLP_ENDPOINT", strings.Replace(collector.URL, "127.0.0.1", "collector.example.org", 1))
 	t.Setenv("OTEL_EXPORTER_OTLP_HEADERS", "x-fixture-header="+collectorCredentialFixture)
 	logged := captureTelemetryLog(t)
 

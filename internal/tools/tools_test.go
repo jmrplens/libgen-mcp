@@ -925,6 +925,9 @@ func TestSearchToolEmptyResults(t *testing.T) {
 	mux.HandleFunc("/index.php", func(w http.ResponseWriter, _ *http.Request) { w.Write(emptyHTML) })
 	srv := httptest.NewServer(mux)
 	t.Cleanup(srv.Close)
+	// An empty catalog page escalates to the open-access providers, which have
+	// nothing here either.
+	t.Cleanup(discovery.SetBasesForTest(discovery.ProviderBases{}))
 	cfg := &config.Config{DownloadDir: t.TempDir(), Timeout: 5 * time.Second, RateRPS: 1000, RateBurst: 100, RetryAttempts: 1}
 	session := newDownloadSession(t, cfg, staticMirrors{srv.URL})
 

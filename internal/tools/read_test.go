@@ -28,7 +28,12 @@ import (
 // resolve-error arms of the read branches without touching the network.
 func failingReadClient(t *testing.T) *libgen.Client {
 	t.Helper()
-	cfg := &config.Config{DownloadDir: t.TempDir(), Timeout: time.Second, RateRPS: 1000, RateBurst: 100, RetryAttempts: 1}
+	cfg := &config.Config{
+		DownloadDir: t.TempDir(), Timeout: time.Second, RateRPS: 1000, RateBurst: 100, RetryAttempts: 1,
+		// The catalog is the one source the unroutable mirror stands in for: the
+		// others are real hosts, and one that answered would undo the failure.
+		Sources: []string{"libgen"},
+	}
 	return libgen.New(staticMirrors{"http://127.0.0.1:0"}, cfg)
 }
 

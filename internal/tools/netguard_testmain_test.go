@@ -4,11 +4,14 @@ import (
 	"os"
 	"testing"
 
+	"github.com/jmrplens/libgen-mcp/v2/internal/libgen"
 	"github.com/jmrplens/libgen-mcp/v2/internal/netguard"
+	"github.com/jmrplens/libgen-mcp/v2/internal/netguard/netguardtest"
 	"github.com/jmrplens/libgen-mcp/v2/internal/pathguard"
 )
 
-// TestMain permits private destinations for this package's tests.
+// TestMain permits private destinations for this package's tests, and nothing
+// off this machine (see [netguardtest.Run]).
 //
 // Every fixture here is served by an httptest server, which listens on loopback —
 // the address family internal/netguard refuses, because a third party able to
@@ -31,7 +34,12 @@ func TestMain(m *testing.M) {
 	// apply, so a test reading a fixture outside its own working directory names
 	// that directory in the config it passes. See readTestCfg.
 	pathguard.SetLocalAccess(true)
-	code := m.Run()
+	// Registering the tools wires Anna's Archive in as the index asked after the
+	// catalog. A test about that passes its handler a fixture; every other one
+	// gets no mirrors rather than the real ones.
+	restoreAnnas := libgen.SetAnnasMirrorsForTest(staticMirrors{})
+	code := netguardtest.Run(m)
+	restoreAnnas()
 	restore()
 	os.Exit(code)
 }

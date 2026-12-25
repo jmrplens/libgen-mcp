@@ -106,6 +106,7 @@ func TestNewPolicyNormalizesWhatTheOperatorWrote(t *testing.T) {
 // and a guard that refuses it too would be a guard everybody turns off.
 func TestThirdPartyPrivateDestinationIsRefusedAndTheFlagOpensIt(t *testing.T) {
 	const thirdParty = "cdn.somebody-elses.test"
+	stubResolver(t, map[string][]string{"libgen.li": {"192.0.2.1"}})
 
 	refused := dialWith(t, NewPolicy([]string{"libgen.li"}, false), thirdParty, "10.0.0.1:80")
 	if !errors.Is(refused, ErrBlockedAddress) {

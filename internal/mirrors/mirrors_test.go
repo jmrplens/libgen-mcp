@@ -19,6 +19,7 @@ import (
 
 	"github.com/jmrplens/libgen-mcp/v2/internal/config"
 	"github.com/jmrplens/libgen-mcp/v2/internal/netguard"
+	"github.com/jmrplens/libgen-mcp/v2/internal/netguard/netguardtest"
 )
 
 // errReader is an io.Reader that always fails, used to exercise the html.Parse
@@ -542,6 +543,9 @@ func TestAnnasFallbackUsedWithoutNetworkOrCache(t *testing.T) {
 	}
 	m.CachePath = filepath.Join(t.TempDir(), "absent.json")
 	m.SourceURL = "http://127.0.0.1:0/unreachable"
+	// Refusing that private address takes looking up every mirror the manager
+	// names, to see whether one of them is private too.
+	netguardtest.AnswerLookups(t, netguardtest.Public)
 
 	got := m.Mirrors(context.Background())
 	// got[0] is always m.Preferred, prepended by orderPreferred whatever the
@@ -621,6 +625,8 @@ func TestManagerReachesTheMirrorTheOperatorConfigured(t *testing.T) {
 	}
 	_ = resp.Body.Close()
 
+	// Every mirror this one names is public, which the refusal looks up.
+	netguardtest.AnswerLookups(t, netguardtest.Public)
 	anonymous, err := NewManagerFor(LibgenFamily, &config.Config{Timeout: 5 * time.Second})
 	if err != nil {
 		t.Fatalf("NewManagerFor() error = %v", err)

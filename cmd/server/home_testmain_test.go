@@ -4,10 +4,13 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+
+	"github.com/jmrplens/libgen-mcp/v2/internal/netguard/netguardtest"
 )
 
 // TestMain gives this package's tests a throwaway home directory and removes it
-// when they are done.
+// when they are done. It also keeps them on this machine (see
+// [netguardtest.Run]).
 //
 // These tests drive the binary's real startup path, and one of the things
 // startup does is resolve the download directory: with LIBGEN_MCP_DOWNLOAD_DIR
@@ -45,7 +48,7 @@ func TestMain(m *testing.M) {
 			panic(setErr)
 		}
 	}
-	code := m.Run()
+	code := netguardtest.Run(m)
 	_ = os.RemoveAll(home)
 	os.Exit(code)
 }
