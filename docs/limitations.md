@@ -261,7 +261,9 @@ the `LIBGEN_MCP_RATE_RPS` row in [Configuration](configuration.md) and
 on a staged schedule, `LIBGEN_MCP_DOWNLOAD_START_RETRY_WAITS`, by default eight attempts
 over about 60 seconds, before the chain tries the next source. A source that answers with a
 clean miss or a refusal skips the schedule, but a transient failure spends it, so a download
-can take about a minute to start, or to fail over. See
+can take about a minute to start, or to fail over. A host that accepts the connection and
+never answers takes longer: each attempt first waits out
+`LIBGEN_MCP_DOWNLOAD_STALL_TIMEOUT`, 60 seconds by default. See
 [Architecture → Start-retries and the stall guard](architecture.md#start-retries-and-the-stall-guard).
 
 ## Frequently asked questions

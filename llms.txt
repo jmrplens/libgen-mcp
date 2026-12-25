@@ -54,7 +54,7 @@ Configuration (environment variables, all optional):
 - LIBGEN_MCP_MAX_CONCURRENT_DOWNLOADS: Number of simultaneous downloads. (default: 2)
 - LIBGEN_MCP_RETRY_ATTEMPTS: Retries per request. (default: 3)
 - LIBGEN_MCP_DOWNLOAD_START_RETRY_WAITS: Staged waits between attempts to get a download to begin (resolve/connect/first byte); N waits = N+1 attempts (~60s by default). (default: 5s,5s,5s,10s,10s,10s,15s)
-- LIBGEN_MCP_DOWNLOAD_STALL_TIMEOUT: Progress-resetting stall window while streaming: a download is cut only if no bytes arrive for this long, so a slow-but-progressing transfer is never killed. (default: 60s)
+- LIBGEN_MCP_DOWNLOAD_STALL_TIMEOUT: How long a download waits on a host that sends nothing: for the response (each redirect hop has its own window) and then for the next bytes. (default: 60s)
 - LIBGEN_MCP_DOWNLOAD_RETRY_EVERY_SOURCE: Give every download source the full start-retry schedule. (default: false)
 - LIBGEN_MCP_ALLOW_PRIVATE_ADDRESSES: Allow outbound connections to loopback, link-local, private and carrier-grade-NAT addresses. (default: false)
 - LIBGEN_MCP_ALLOWED_READ_DIRS: Extra directories the read tool's path argument may resolve into. (default: empty)
