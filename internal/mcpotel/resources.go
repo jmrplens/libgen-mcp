@@ -57,6 +57,15 @@ const (
 	// surface worse to read.
 	InstrumentSourceCooldownBypassed = "libgen_mcp.source_cooldown.bypassed" //nolint:gosec // G101 matched "pass" inside "bypassed"; this is a metric name.
 
+	// InstrumentMirrorsHealthy, InstrumentMirrorsUnhealthy and their capacity
+	// twin describe the mirror liveness table: how many of the known candidate
+	// mirrors are currently usable, how many failed their last probe or request,
+	// and how many candidates the list holds. An all-dead list is the outage
+	// these three exist to make visible before callers see the latency.
+	InstrumentMirrorsHealthy   = "libgen_mcp.mirrors.healthy"
+	InstrumentMirrorsUnhealthy = "libgen_mcp.mirrors.unhealthy"
+	InstrumentMirrorsCapacity  = "libgen_mcp.mirrors.capacity"
+
 	// InstrumentClientRecordsEntries and its capacity twin describe the
 	// per-caller table the rate limiter and the in-flight ceiling are keyed on.
 	InstrumentClientRecordsEntries  = "libgen_mcp.client_records.entries"
@@ -129,6 +138,20 @@ type Gauges struct {
 	Capacity func() int64
 }
 
+// MirrorHealthGauges is what the mirror health table offers this package: how
+// many candidates are healthy, how many are unhealthy, and the table's size.
+//
+// One snapshot per collection is expected, so a reader can be sure the three
+// values describe the same table rather than three separate instants.
+type MirrorHealthGauges struct {
+	// Healthy reads the number of candidates whose last probe or request worked.
+	Healthy func() int64
+	// Unhealthy reads the number of candidates whose last probe or request failed.
+	Unhealthy func() int64
+	// Capacity reads the candidate list size.
+	Capacity func() int64
+}
+
 // observed holds the registrations, so a second Start in one process replaces
 // them rather than adding a second callback reporting the same numbers twice.
 var observed struct {
@@ -170,6 +193,44 @@ func ObserveBounded(currentName, capacityName string, g Gauges) {
 		return
 	}
 	replaceRegistration(currentName, registration)
+}
+
+// ObserveMirrorHealth publishes the mirror health gauges. A nil callback is
+// ignored like a missing bounded resource, and registering again replaces the
+// previous callback so a test binary building many clients reports one table.
+func ObserveMirrorHealth(g MirrorHealthGauges) {
+	if g.Healthy == nil || g.Unhealthy == nil || g.Capacity == nil {
+		return
+	}
+	meter := otel.Meter(scopeName)
+	healthy, err := meter.Int64ObservableGauge(InstrumentMirrorsHealthy)
+	if err != nil {
+		otel.Handle(err)
+		return
+	}
+	unhealthy, err := meter.Int64ObservableGauge(InstrumentMirrorsUnhealthy)
+	if err != nil {
+		otel.Handle(err)
+		return
+	}
+	capacity, err := meter.Int64ObservableGauge(InstrumentMirrorsCapacity)
+	if err != nil {
+		otel.Handle(err)
+		return
+	}
+	registration, err := meter.RegisterCallback(func(_ context.Context, o metric.Observer) error {
+		o.ObserveInt64(healthy, g.Healthy())
+		o.ObserveInt64(unhealthy, g.Unhealthy())
+		o.ObserveInt64(capacity, g.Capacity())
+		return nil
+	}, healthy, unhealthy, capacity)
+	if err != nil {
+		otel.Handle(err)
+		return
+	}
+	// One registration covers all three instruments; keying it on the first name
+	// makes a second call unregister the old callback for the whole triple.
+	replaceRegistration(InstrumentMirrorsHealthy, registration)
 }
 
 // replaceRegistration stores a registration, unregistering whatever was there.

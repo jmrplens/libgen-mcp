@@ -238,3 +238,49 @@ func TestCountersRecordTheirReason(t *testing.T) {
 		t.Errorf("cooldown bypasses = %v, want one for an article", bypassed)
 	}
 }
+
+// TestObserveMirrorHealthPublishesAllThreeGauges pins the mirror health gauges
+// and the single-callback replacement behavior.
+func TestObserveMirrorHealthPublishesAllThreeGauges(t *testing.T) {
+	healthy, unhealthy, capacity := int64(2), int64(1), int64(3)
+	got := collected(t, func() {
+		ObserveMirrorHealth(MirrorHealthGauges{
+			Healthy:   func() int64 { return healthy },
+			Unhealthy: func() int64 { return unhealthy },
+			Capacity:  func() int64 { return capacity },
+		})
+	})
+	if h := got.gauge(t, InstrumentMirrorsHealthy); h != 2 {
+		t.Errorf("healthy = %d, want 2", h)
+	}
+	if u := got.gauge(t, InstrumentMirrorsUnhealthy); u != 1 {
+		t.Errorf("unhealthy = %d, want 1", u)
+	}
+	if c := got.gauge(t, InstrumentMirrorsCapacity); c != 3 {
+		t.Errorf("capacity = %d, want 3", c)
+	}
+
+	// A second registration replaces the first for the whole triple.
+	replaced := collected(t, func() {
+		ObserveMirrorHealth(MirrorHealthGauges{
+			Healthy:   func() int64 { return 9 },
+			Unhealthy: func() int64 { return 0 },
+			Capacity:  func() int64 { return 9 },
+		})
+		ObserveMirrorHealth(MirrorHealthGauges{
+			Healthy:   func() int64 { return 3 },
+			Unhealthy: func() int64 { return 2 },
+			Capacity:  func() int64 { return 5 },
+		})
+	})
+	if h := replaced.gauge(t, InstrumentMirrorsHealthy); h != 3 {
+		t.Errorf("replaced healthy = %d, want 3", h)
+	}
+	// Incomplete gauges register nothing.
+	empty := collected(t, func() {
+		ObserveMirrorHealth(MirrorHealthGauges{Healthy: func() int64 { return 1 }})
+	})
+	if len(empty.metrics.ScopeMetrics) != 0 {
+		t.Errorf("incomplete gauges registered something: %v", empty.metrics.ScopeMetrics)
+	}
+}

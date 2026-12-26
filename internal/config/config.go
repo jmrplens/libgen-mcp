@@ -29,6 +29,9 @@ const maxStallTimeout = time.Hour
 // unrelated things and must be free to move apart.
 const maxResolveBudget = 10 * time.Minute
 
+// maxMirrorProbeInterval is the allowed ceiling for MirrorProbeInterval.
+const maxMirrorProbeInterval = 24 * time.Hour
+
 // maxStartRetryWait is the allowed ceiling for a single start-retry wait, and
 // maxStartRetries caps how many waits the schedule may list.
 const (
@@ -59,6 +62,17 @@ type Config struct {
 	// It is NOT the budget a whole download source gets to resolve an item — that
 	// is ResolveBudget, and the two are deliberately separate. See its doc.
 	Timeout time.Duration
+	// MirrorProbeInterval is how often the background liveness probe refreshes
+	// each candidate mirror. LIBGEN_MCP_MIRROR_PROBE_INTERVAL, a Go duration;
+	// 0 disables active probing (ranking still follows real request outcomes).
+	// Default 10m.
+	//
+	// The probe exercises the search parser and the download route from this
+	// deployment's own network, so a mirror that answers a homepage but stalls on
+	// search, serves a browser challenge or has changed layout is marked
+	// unhealthy instead of being trusted. A zero value in a hand-built Config
+	// disables the background loop, which keeps unit tests off the network.
+	MirrorProbeInterval time.Duration
 	// ResolveBudget is the wall-clock budget ONE download source gets to turn an
 	// item into a direct URL, however many sequential hops that takes, before the
 	// chain abandons it and moves to the next source.
@@ -425,6 +439,7 @@ var defaultScihubHosts = []string{"sci-hub.ee", "sci-hub.se", "sci-hub.st", "sci
 func Defaults() *Config {
 	return &Config{
 		Timeout:                 10 * time.Second,
+		MirrorProbeInterval:     10 * time.Minute,
 		ResolveBudget:           30 * time.Second,
 		LogLevel:                slog.LevelInfo,
 		RateRPS:                 1,
@@ -663,6 +678,9 @@ func loadNumeric(cfg *Config) error {
 	if err := envDuration("ACTION_TIMEOUT", &cfg.ActionTimeout); err != nil {
 		return err
 	}
+	if err := envDuration("MIRROR_PROBE_INTERVAL", &cfg.MirrorProbeInterval); err != nil {
+		return err
+	}
 	if err := envDuration("READ_CACHE_TTL", &cfg.ReadCacheTTL); err != nil {
 		return err
 	}
@@ -839,6 +857,9 @@ func (c *Config) validateRanges() error {
 	}
 	if c.Timeout <= 0 || c.Timeout > maxTimeout {
 		return fmt.Errorf("LIBGEN_MCP_TIMEOUT must be in (0, %v], got %v", maxTimeout, c.Timeout)
+	}
+	if c.MirrorProbeInterval < 0 || c.MirrorProbeInterval > maxMirrorProbeInterval {
+		return fmt.Errorf("LIBGEN_MCP_MIRROR_PROBE_INTERVAL must be 0 (disabled) or in (0, %v], got %v", maxMirrorProbeInterval, c.MirrorProbeInterval)
 	}
 	return c.validateProcessLimits()
 }

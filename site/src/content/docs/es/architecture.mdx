@@ -93,9 +93,19 @@ Un `Manager` suministra los mirrors candidatos:
 - El mirror preferido (`libgen.li` por defecto, o `LIBGEN_MIRROR` cuando se define) se coloca siempre primero. Definir `LIBGEN_MIRROR` mueve ese host al frente; el descubrimiento se sigue ejecutando y el resto de la lista queda disponible para el failover.
 - Un servidor de larga vida vuelve a descubrir en cuanto la lista en memoria supera su TTL de 24 horas, de modo que capta los cambios de mirrors sin reiniciar.
 
+### Sonda de salud de mirrors
+
+La posición de un candidato en la lista sigue también su vitalidad medida, no solo su orden de descubrimiento:
+
+- La sonda en segundo plano (activa por defecto, `LIBGEN_MCP_MIRROR_PROBE_INTERVAL`, por defecto `10m`) pide el `/index.php` de cada mirror con un término de búsqueda fijo y analiza la respuesta con el mismo parser que usa `search`; después comprueba `/ads.php` con un md5 de la página devuelta, de modo que la ruta de descarga también queda cubierta. Un timeout, 5xx/429, un desafío de navegador o un diseño ilegible marcan el mirror como no sano; un mirror que responde a la búsqueda pero no a la ruta de descarga también lo es. El presupuesto de la sonda es `LIBGEN_MCP_TIMEOUT` y cada petición de la sonda pasa por el limitador de tasa compartido.
+- Al arrancar se hace una pasada completa inmediata; después se refresca un mirror por paso escalonado (`intervalo / número de candidatos`), para que el tráfico estable se reparta por el intervalo en lugar de llegar a ráfagas.
+- Los candidatos se ordenan **sanos primero, desconocidos después y no sanos al final**, conservando el orden configurado dentro de cada grupo. `LIBGEN_MIRROR` sigue primero entre los sanos, y un mirror vivo se prefiere a uno preferido caído.
+- Las peticiones reales alimentan la misma tabla: un éxito o un 4xx permanente (el host respondió) marca el mirror como sano; un fallo transitorio lo marca como no sano; la siguiente sonda lo restaura cuando se recupera.
+- Cuando todos los candidatos se conocen como no sanos, una petición de página prueba un solo intento contra el candidato más prometedor (el de éxito más reciente, o el primero) y devuelve `ErrAllMirrorsFailed` si falla, en lugar de recorrer la lista completa en cada pasada de reintento.
+
 ### Failover, reintentos y enfriamiento
 
-Para cada petición de página, el cliente recorre los mirrors candidatos, el preferido primero, y clasifica cada fallo:
+Para cada petición de página, el cliente recorre los mirrors candidatos en orden de salud (sanos, luego desconocidos, luego no sanos; orden configurado dentro de cada grupo) y clasifica cada fallo:
 
 - **Transitorio** (error de red, timeout, HTTP 5xx o 429): el mirror se pone en un **enfriamiento de 45 segundos** y la petición se reintenta en la siguiente pasada, hasta `LIBGEN_MCP_RETRY_ATTEMPTS` pasadas, con un backoff creciente (base 200 ms, duplicándose por intento, con tope en 30 s, más jitter).
 - **Permanente** (un 4xx distinto de 429, p. ej. 404/403): el mirror se retira de las pasadas restantes y la petición hace failover al siguiente candidato de inmediato — sin enfriamiento, sin backoff.

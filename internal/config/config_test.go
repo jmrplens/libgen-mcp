@@ -1176,3 +1176,51 @@ func TestDefaultActionTimeoutExceedsTheBoundsBeneathIt(t *testing.T) {
 		t.Errorf("DefaultActionTimeout %v is past the ceiling %v the configuration accepts", DefaultActionTimeout, MaxActionTimeout)
 	}
 }
+
+// TestMirrorProbeIntervalConfig covers the default, environment parsing and
+// validation of LIBGEN_MCP_MIRROR_PROBE_INTERVAL.
+func TestMirrorProbeIntervalConfig(t *testing.T) {
+	t.Setenv("LIBGEN_MCP_MIRROR_PROBE_INTERVAL", "")
+	t.Setenv("LIBGEN_MCP_DOWNLOAD_DIR", t.TempDir())
+	cfg, err := Load()
+	if err != nil {
+		t.Fatalf("Load() error = %v", err)
+	}
+	if cfg.MirrorProbeInterval != 10*time.Minute {
+		t.Errorf("default MirrorProbeInterval = %v, want 10m", cfg.MirrorProbeInterval)
+	}
+
+	t.Setenv("LIBGEN_MCP_MIRROR_PROBE_INTERVAL", "0")
+	cfg, err = Load()
+	if err != nil {
+		t.Fatalf("Load() with interval 0 error = %v", err)
+	}
+	if cfg.MirrorProbeInterval != 0 {
+		t.Errorf("MirrorProbeInterval = %v, want 0 (disabled)", cfg.MirrorProbeInterval)
+	}
+	if err := cfg.Validate(); err != nil {
+		t.Errorf("Validate() with interval 0 = %v, want nil", err)
+	}
+
+	t.Setenv("LIBGEN_MCP_MIRROR_PROBE_INTERVAL", "5m")
+	cfg, err = Load()
+	if err != nil {
+		t.Fatalf("Load() with interval 5m error = %v", err)
+	}
+	if cfg.MirrorProbeInterval != 5*time.Minute {
+		t.Errorf("MirrorProbeInterval = %v, want 5m", cfg.MirrorProbeInterval)
+	}
+
+	t.Setenv("LIBGEN_MCP_MIRROR_PROBE_INTERVAL", "not-a-duration")
+	if _, err := Load(); err == nil {
+		t.Fatal("Load() with an unparseable interval should fail")
+	}
+
+	for _, bad := range []time.Duration{-time.Second, 24*time.Hour + time.Second} {
+		c := validConfig(t)
+		c.MirrorProbeInterval = bad
+		if err := c.Validate(); err == nil {
+			t.Errorf("Validate() with interval %v = nil, want out-of-range error", bad)
+		}
+	}
+}

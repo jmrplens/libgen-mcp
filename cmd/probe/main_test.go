@@ -360,3 +360,52 @@ func TestRunManagerError(t *testing.T) {
 		t.Errorf("missing manager failure line: %q", buf.String())
 	}
 }
+
+// TestProbeAllPrintsEachMirrorAndSetsExitStatus verifies -all reports one line
+// per mirror and succeeds when at least one mirror is healthy.
+func TestProbeAllPrintsEachMirrorAndSetsExitStatus(t *testing.T) {
+	good := newMirrorServer(t, fixture(t, "search_books.html"))
+	dead := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		http.Error(w, "down", http.StatusBadGateway)
+	}))
+	defer dead.Close()
+
+	cfg := &config.Config{
+		Timeout:                5 * time.Second,
+		RateRPS:                1000,
+		RateBurst:              100,
+		RetryAttempts:          1,
+		MaxConcurrentDownloads: 2,
+	}
+	client := libgen.New(fakeMirrors{dead.URL, good.URL}, cfg)
+	var buf bytes.Buffer
+	if code := probeAll(context.Background(), &buf, client); code != 0 {
+		t.Fatalf("probeAll() = %d, want 0 with one healthy mirror; output:\n%s", code, buf.String())
+	}
+	out := buf.String()
+	if !strings.Contains(out, "[OK] mirror "+good.URL) {
+		t.Errorf("output missing healthy mirror line:\n%s", out)
+	}
+	if !strings.Contains(out, "[FAIL] mirror "+dead.URL) {
+		t.Errorf("output missing dead mirror line:\n%s", out)
+	}
+
+	deadOnly := libgen.New(fakeMirrors{dead.URL}, cfg)
+	buf.Reset()
+	if code := probeAll(context.Background(), &buf, deadOnly); code != 1 {
+		t.Fatalf("probeAll() = %d, want 1 with no healthy mirror; output:\n%s", code, buf.String())
+	}
+}
+
+// TestProbeAllNoMirrors covers the empty candidate list branch.
+func TestProbeAllNoMirrors(t *testing.T) {
+	cfg := &config.Config{Timeout: 5 * time.Second, RateRPS: 1000, RateBurst: 100, RetryAttempts: 1, MaxConcurrentDownloads: 2}
+	client := libgen.New(fakeMirrors{}, cfg)
+	var buf bytes.Buffer
+	if code := probeAll(context.Background(), &buf, client); code != 1 {
+		t.Fatalf("probeAll() = %d, want 1", code)
+	}
+	if !strings.Contains(buf.String(), "no mirrors discovered") {
+		t.Errorf("output = %q, want no mirrors message", buf.String())
+	}
+}

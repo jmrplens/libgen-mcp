@@ -285,7 +285,7 @@ You can restrict which sources participate with `LIBGEN_MCP_SOURCES`; the chain 
 <details>
 <summary><b>Robustness</b> — mirror failover, retries, rate limiting, graceful shutdown</summary>
 
-- **Mirror failover** — mirrors are auto-discovered, cached, and rotated; a failed request transparently retries the next live mirror.
+- **Mirror failover** — mirrors are auto-discovered, cached, probed for liveness, and rotated; live mirrors are tried first and a failed request transparently retries the next one.
 - **Retry with backoff** — transient HTTP failures are retried up to `LIBGEN_MCP_RETRY_ATTEMPTS` times with exponential backoff.
 - **Rate limiting** — outbound requests are throttled (`LIBGEN_MCP_RATE_RPS` / `LIBGEN_MCP_RATE_BURST`) to stay polite to mirrors.
 - **Bounded under load** — an HTTP deployment holds no more calls and stateful sessions than its descriptor limit allows, and refuses the next one (`This server is busy. Retry later.`, or a `503` with `Retry-After`) instead of running out of descriptors. The figures are in [HTTP server mode](docs/http-server-mode.md#what-the-whole-process-may-hold).
@@ -313,13 +313,13 @@ by registering the tools and prompts for real and walking the tree, and
 | Prompts                  |     4 |
 | Download sources         |    21 |
 | Discovery providers      |    10 |
-| `LIBGEN_MCP_*` variables |    58 |
+| `LIBGEN_MCP_*` variables |    59 |
 | Go packages              |    56 |
-| Test files               |   296 |
+| Test files               |   298 |
 
 | Test surface         | Files |
 | -------------------- | ----: |
-| unit (internal)      |   133 |
+| unit (internal)      |   135 |
 | unit (cmd)           |   105 |
 | HTTP end-to-end      |    34 |
 | stdio end-to-end     |    11 |
