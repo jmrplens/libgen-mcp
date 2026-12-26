@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -2773,6 +2774,49 @@ func TestDownloadUnansweredRequestCoolsTheSourceDown(t *testing.T) {
 	got := c.eligibleSources(ctx, Item{MD5: testMD5}, []DownloadSource{src, other})
 	if len(got) != 1 || got[0].Name() != "other" {
 		t.Errorf("eligible sources = %v, want only %q while the silent one cools down", got, "other")
+	}
+}
+
+// TestDownloadUnfinishedHandshakeIsAStall verifies that the window also covers a
+// host that is silent before there is a request to answer: one that accepts the
+// connection and never finishes the TLS handshake. The transport's own limit on a
+// handshake is ten seconds, so a shorter window is the one that has to end it.
+func TestDownloadUnfinishedHandshakeIsAStall(t *testing.T) {
+	ln, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("Listen() error = %v", err)
+	}
+	served := make(chan struct{})
+	go func() {
+		defer close(served)
+		var held []net.Conn
+		for {
+			conn, acceptErr := ln.Accept()
+			if acceptErr != nil {
+				break
+			}
+			held = append(held, conn)
+		}
+		for _, conn := range held {
+			_ = conn.Close()
+		}
+	}()
+	t.Cleanup(func() {
+		_ = ln.Close()
+		<-served
+	})
+
+	origin := "https://" + ln.Addr().String()
+	c := newTestClient(staticMirrors{})
+	c.stallTimeout = 100 * time.Millisecond
+	c.sources = []DownloadSource{stubSource{name: "silent", supports: true, resolved: Resolved{FileURL: origin + "/file"}}}
+
+	_, err = c.DownloadItem(hangGuard(t), Item{MD5: testMD5}, t.TempDir(), "out.pdf")
+	if !errors.Is(err, errStalled) || !errors.Is(err, ErrSourceUnavailable) {
+		t.Fatalf("err = %v, want errStalled tagged ErrSourceUnavailable", err)
+	}
+	if want := "waiting for " + origin + ": "; !strings.Contains(err.Error(), want) {
+		t.Errorf("err = %v, want it to say %q", err, want)
 	}
 }
 

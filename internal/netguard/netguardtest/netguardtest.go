@@ -35,6 +35,11 @@ var ErrOffHost = errors.New("a unit test tried to leave this machine")
 //
 // A link-local literal is let through to netguard's own rule, which refuses the
 // cloud metadata addresses there: that refusal is what some tests are about.
+//
+// The guard stays in place when Run returns, because the process is about to
+// exit and the tests may have left connections being made: net/http finishes a
+// dial that its request gave up on, and that goroutine reads what putting things
+// back would write, which the race detector reports as a failure of the binary.
 func Run(m *testing.M) int {
 	return run(m, os.Stderr)
 }
@@ -45,9 +50,8 @@ type runner interface{ Run() int }
 // run is [Run] with the tests and the place to report given by the caller.
 func run(m runner, report io.Writer) int {
 	g := &guard{report: report}
-	restore := g.install()
+	g.install()
 	code := m.Run()
-	restore()
 	if left := g.refused(); len(left) > 0 {
 		_, _ = fmt.Fprintf(report, "FAIL: these tests asked for hosts off this machine: %s\n"+
 			"Point the client at a fixture, or pin its source chain. Run with -v to see which test asks.\n",
@@ -110,20 +114,11 @@ func (g *guard) refused() []string {
 	return slices.Clone(g.hosts)
 }
 
-// install puts the guard in place and returns the function that removes it.
-func (g *guard) install() (restore func()) {
-	resolver := net.DefaultResolver
+// install puts the guard in place, for good (see [Run]).
+func (g *guard) install() {
 	net.DefaultResolver = &net.Resolver{PreferGo: true, Dial: g.dialResolver}
-
-	restoreProxy := func() {}
 	if t, ok := http.DefaultTransport.(*http.Transport); ok {
-		proxy := t.Proxy
-		t.Proxy = g.screen(proxy)
-		restoreProxy = func() { t.Proxy = proxy }
-	}
-	return func() {
-		restoreProxy()
-		net.DefaultResolver = resolver
+		t.Proxy = g.screen(t.Proxy)
 	}
 }
 

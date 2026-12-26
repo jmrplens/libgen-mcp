@@ -36,10 +36,10 @@ func TestMain(m *testing.M) {
 	pathguard.SetLocalAccess(true)
 	// Registering the tools wires Anna's Archive in as the index asked after the
 	// catalog. A test about that passes its handler a fixture; every other one
-	// gets no mirrors rather than the real ones.
-	restoreAnnas := libgen.SetAnnasMirrorsForTest(staticMirrors{})
+	// gets no mirrors rather than the real ones. It is not put back, because the
+	// variable is a plain one and a goroutine a test left behind may still read it.
+	libgen.SetAnnasMirrorsForTest(staticMirrors{})
 	code := netguardtest.Run(m)
-	restoreAnnas()
 	restore()
 	os.Exit(code)
 }

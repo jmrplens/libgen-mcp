@@ -22,6 +22,20 @@ type tests func() int
 // Run runs the suite.
 func (f tests) Run() int { return f() }
 
+// restoreAfter puts back what [run] replaces when the test ends. Run leaves its
+// guard in place, and a test that calls run inside the binary's own Run would
+// leave a second one, reporting to a buffer nobody reads, for the tests after it.
+// Every request made here is waited for, so nothing is still reading either.
+func restoreAfter(t *testing.T) {
+	t.Helper()
+	transport, ok := http.DefaultTransport.(*http.Transport)
+	if !ok {
+		t.Fatalf("http.DefaultTransport is a %T, want an *http.Transport", http.DefaultTransport)
+	}
+	resolver, proxy := net.DefaultResolver, transport.Proxy
+	t.Cleanup(func() { net.DefaultResolver, transport.Proxy = resolver, proxy })
+}
+
 // get sends one GET through c and returns the error it ended with.
 func get(t *testing.T, c *http.Client, rawURL string) error {
 	t.Helper()
@@ -59,6 +73,7 @@ func TestRunFailsASuiteThatLeavesTheMachine(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
+			restoreAfter(t)
 			var report bytes.Buffer
 			var err error
 			started := time.Now()
@@ -83,6 +98,7 @@ func TestRunFailsASuiteThatLeavesTheMachine(t *testing.T) {
 // TestRunLeavesALocalSuiteAlone verifies that fixtures are reached as before, by
 // address and by name, and that the suite's own exit code is what comes back.
 func TestRunLeavesALocalSuiteAlone(t *testing.T) {
+	restoreAfter(t)
 	srv := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
 	defer srv.Close()
 	byName := strings.Replace(srv.URL, "127.0.0.1", "localhost", 1)
@@ -113,6 +129,7 @@ func TestRunLeavesALocalSuiteAlone(t *testing.T) {
 // still refused by the policy under test and not by this guard, which would hide
 // a policy that had stopped refusing it.
 func TestRunLeavesTheMetadataRuleToNetguard(t *testing.T) {
+	restoreAfter(t)
 	var report bytes.Buffer
 	var err error
 	code := run(tests(func() int {
@@ -127,17 +144,26 @@ func TestRunLeavesTheMetadataRuleToNetguard(t *testing.T) {
 	}
 }
 
-// TestRunRestoresWhatItReplaced verifies that nothing of the guard outlives Run.
-func TestRunRestoresWhatItReplaced(t *testing.T) {
-	resolver := net.DefaultResolver
-	run(tests(func() int {
-		if net.DefaultResolver == resolver {
-			t.Error("the resolver was not replaced while the suite ran")
-		}
-		return 0
-	}), &bytes.Buffer{})
-	if net.DefaultResolver != resolver {
-		t.Error("the resolver was not put back")
+// TestRunLeavesTheGuardInPlace verifies that nothing is written back once the
+// suite is over. A connection a test gave up on may still be in the making then,
+// and under the race detector that write failed a binary whose every test passed.
+func TestRunLeavesTheGuardInPlace(t *testing.T) {
+	restoreAfter(t)
+	before := net.DefaultResolver
+	var during *net.Resolver
+	var report bytes.Buffer
+	run(tests(func() int { during = net.DefaultResolver; return 0 }), &report)
+	if during == before {
+		t.Error("the resolver was not replaced while the suite ran")
+	}
+	if net.DefaultResolver != during {
+		t.Error("the resolver was written again after the suite")
+	}
+	if err := get(t, http.DefaultClient, "http://192.0.2.7/file"); !errors.Is(err, ErrOffHost) {
+		t.Errorf("a request after the suite got %v, want ErrOffHost", err)
+	}
+	if !strings.Contains(report.String(), "refused 192.0.2.7") {
+		t.Errorf("report = %q, want this run's guard to have refused the request", report.String())
 	}
 }
 
@@ -147,6 +173,7 @@ func TestRunRestoresWhatItReplaced(t *testing.T) {
 func TestAnswerLookupsResolvesEveryName(t *testing.T) {
 	for _, want := range []netip.Addr{Public, netip.MustParseAddr("2001:db8::1")} {
 		t.Run(want.String(), func(t *testing.T) {
+			restoreAfter(t)
 			AnswerLookups(t, want)
 			var report bytes.Buffer
 			var got []netip.Addr
