@@ -9,7 +9,9 @@ import (
 	"net/http/httptest"
 	"net/netip"
 	"os"
+	"os/exec"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -32,8 +34,8 @@ func restoreAfter(t *testing.T) {
 	if !ok {
 		t.Fatalf("http.DefaultTransport is a %T, want an *http.Transport", http.DefaultTransport)
 	}
-	resolver, proxy := net.DefaultResolver, transport.Proxy
-	t.Cleanup(func() { net.DefaultResolver, transport.Proxy = resolver, proxy })
+	resolver, proxy, dial := net.DefaultResolver, transport.Proxy, transport.DialContext
+	t.Cleanup(func() { net.DefaultResolver, transport.Proxy, transport.DialContext = resolver, proxy, dial })
 }
 
 // get sends one GET through c and returns the error it ended with.
@@ -70,6 +72,9 @@ func TestRunFailsASuiteThatLeavesTheMachine(t *testing.T) {
 		{name: "a public literal through a netguard client", client: guarded, url: "http://192.0.2.7/file", want: "192.0.2.7"},
 		{name: "a public literal through the default client", client: def, url: "http://192.0.2.7/file", want: "192.0.2.7"},
 		{name: "a private literal through a netguard client", client: guarded, url: "http://10.0.0.7/file", want: "10.0.0.7"},
+		{name: "a link-local literal through a netguard client", client: guarded, url: "http://169.254.7.7/file", want: "169.254.7.7"},
+		{name: "a link-local literal through the default client", client: def, url: "http://169.254.7.7/file", want: "169.254.7.7"},
+		{name: "a metadata literal through the default client", client: def, url: "http://169.254.169.254/latest/meta-data/", want: "169.254.169.254"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -129,18 +134,70 @@ func TestRunLeavesALocalSuiteAlone(t *testing.T) {
 // still refused by the policy under test and not by this guard, which would hide
 // a policy that had stopped refusing it.
 func TestRunLeavesTheMetadataRuleToNetguard(t *testing.T) {
-	restoreAfter(t)
-	var report bytes.Buffer
-	var err error
-	code := run(tests(func() int {
-		err = get(t, netguard.Client(0, true), "http://169.254.169.254/latest/meta-data/")
-		return 0
-	}), &report)
-	if !errors.Is(err, netguard.ErrBlockedAddress) {
-		t.Errorf("err = %v, want netguard.ErrBlockedAddress", err)
+	for _, addr := range leftToNetguard {
+		t.Run(addr.String(), func(t *testing.T) {
+			restoreAfter(t)
+			var report bytes.Buffer
+			var err error
+			code := run(tests(func() int {
+				err = get(t, netguard.Client(0, true), "http://"+addr.String()+"/latest/meta-data/")
+				return 0
+			}), &report)
+			if !errors.Is(err, netguard.ErrBlockedAddress) {
+				t.Errorf("err = %v, want netguard.ErrBlockedAddress", err)
+			}
+			if code != 0 {
+				t.Errorf("exit code = %d, want 0: %s", code, report.String())
+			}
+		})
 	}
-	if code != 0 {
-		t.Errorf("exit code = %d, want 0: %s", code, report.String())
+}
+
+// proxyHelperEnv, when set, holds the scheme of the request that
+// [TestRunIgnoresAnInheritedProxy] makes in the process it starts.
+const proxyHelperEnv = "NETGUARDTEST_PROXY_HELPER"
+
+// TestRunIgnoresAnInheritedProxy verifies that a proxy in the environment of
+// `go test` is no way off this machine. Through one, a request to a named host is
+// neither looked up here nor dialed here, so nothing else in the guard sees it.
+//
+// net/http reads those variables once per process, so each case is this binary
+// started again with one of them set, which is also how a real one arrives.
+func TestRunIgnoresAnInheritedProxy(t *testing.T) {
+	switch os.Getenv(proxyHelperEnv) {
+	case "http":
+		_ = get(t, http.DefaultClient, "http://libgen.example.org/ads.php")
+		return
+	case "https":
+		_ = get(t, http.DefaultClient, "https://libgen.example.org/ads.php")
+		return
+	}
+	for _, tc := range []struct{ variable, scheme string }{
+		{variable: "HTTP_PROXY", scheme: "http"},
+		{variable: "http_proxy", scheme: "http"},
+		{variable: "HTTPS_PROXY", scheme: "https"},
+		{variable: "https_proxy", scheme: "https"},
+	} {
+		t.Run(tc.variable, func(t *testing.T) {
+			var asked atomic.Int32
+			proxy := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { asked.Add(1) }))
+			defer proxy.Close()
+
+			// #nosec G204 G702 -- the program is this test binary, started again with a variable net/http has already read in this one
+			cmd := exec.CommandContext(t.Context(), os.Args[0], "-test.run=^TestRunIgnoresAnInheritedProxy$", "-test.count=1")
+			cmd.Env = append(os.Environ(), tc.variable+"="+proxy.URL, proxyHelperEnv+"="+tc.scheme, "GOCOVERDIR="+t.TempDir())
+			out, err := cmd.CombinedOutput()
+
+			if got := asked.Load(); got != 0 {
+				t.Errorf("the proxy was sent %d requests, want none", got)
+			}
+			if exit, failed := errors.AsType[*exec.ExitError](err); !failed || exit.ExitCode() != 1 {
+				t.Errorf("the suite ended with %v, want exit status 1", err)
+			}
+			if want := "off this machine: libgen.example.org"; !strings.Contains(string(out), want) {
+				t.Errorf("output = %q, want it to say %q", out, want)
+			}
+		})
 	}
 }
 

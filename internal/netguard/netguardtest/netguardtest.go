@@ -31,10 +31,15 @@ var ErrOffHost = errors.New("a unit test tried to leave this machine")
 // process's resolver is replaced by one that answers in memory, so no name is
 // ever looked up and each one asked for is reported. An address written as a
 // literal needs no lookup, so it is refused before the connection is made, for
-// clients built by netguard and for http.DefaultClient.
+// clients built by netguard and for http.DefaultClient. A proxy named by the
+// environment is forgotten, because it would do both out of this process's sight.
 //
-// A link-local literal is let through to netguard's own rule, which refuses the
-// cloud metadata addresses there: that refusal is what some tests are about.
+// A client built by netguard is let through with a link-local cloud metadata
+// address, to netguard's own rule, which always refuses it: that refusal is what
+// some tests are about.
+//
+// A client that dials for itself, as a telemetry exporter does, is held to the
+// names and not to the literals: give it a loopback address.
 //
 // The guard stays in place when Run returns, because the process is about to
 // exit and the tests may have left connections being made: net/http finishes a
@@ -114,11 +119,22 @@ func (g *guard) refused() []string {
 	return slices.Clone(g.hosts)
 }
 
+// proxyVariables are the ones [http.ProxyFromEnvironment] reads, which gRPC and
+// the telemetry exporters ask as well as http.DefaultTransport.
+var proxyVariables = []string{"HTTP_PROXY", "http_proxy", "HTTPS_PROXY", "https_proxy"}
+
 // install puts the guard in place, for good (see [Run]).
+//
+// The proxies go first: the environment is read once per process, by the first
+// request, and no test has made one yet.
 func (g *guard) install() {
+	for _, name := range proxyVariables {
+		_ = os.Unsetenv(name)
+	}
 	net.DefaultResolver = &net.Resolver{PreferGo: true, Dial: g.dialResolver}
 	if t, ok := http.DefaultTransport.(*http.Transport); ok {
 		t.Proxy = g.screen(t.Proxy)
+		t.DialContext = g.screenDial(t.DialContext)
 	}
 }
 
@@ -131,7 +147,7 @@ func (g *guard) install() {
 func (g *guard) screen(proxy func(*http.Request) (*url.URL, error)) func(*http.Request) (*url.URL, error) {
 	return func(req *http.Request) (*url.URL, error) {
 		addr, err := netip.ParseAddr(req.URL.Hostname())
-		if err == nil && !onHost(addr.Unmap()) {
+		if err == nil && !onHost(addr) && !slices.Contains(leftToNetguard, addr.Unmap()) {
 			return nil, g.refuse(req.URL.Host)
 		}
 		if proxy == nil {
@@ -141,11 +157,35 @@ func (g *guard) screen(proxy func(*http.Request) (*url.URL, error)) func(*http.R
 	}
 }
 
+// screenDial wraps the dialer of http.DefaultTransport so that it refuses every
+// address off this machine, the ones [guard.screen] leaves to netguard included.
+// A client of netguard's own replaces this dialer with one that applies its
+// policy, so only a client with no policy to refuse them reaches this.
+func (g *guard) screenDial(dial dialFunc) dialFunc {
+	return func(ctx context.Context, network, address string) (net.Conn, error) {
+		if dest, err := netip.ParseAddrPort(address); err == nil && !onHost(dest.Addr()) {
+			return nil, g.refuse(address)
+		}
+		return dial(ctx, network, address)
+	}
+}
+
+// dialFunc is the type of http.Transport.DialContext.
+type dialFunc = func(ctx context.Context, network, address string) (net.Conn, error)
+
+// leftToNetguard are the link-local cloud metadata addresses, which netguard
+// refuses under every policy (see [Run]). The ones that are not link-local are
+// refused here like any other address.
+var leftToNetguard = []netip.Addr{
+	netip.AddrFrom4([4]byte{169, 254, 169, 254}),
+	netip.AddrFrom4([4]byte{169, 254, 170, 2}),
+}
+
 // onHost reports whether a request to addr stays on this machine. The
-// unspecified address is how a listener on every interface is dialed back, and a
-// link-local one is netguard's to refuse (see [Run]).
+// unspecified address is how a listener on every interface is dialed back.
 func onHost(addr netip.Addr) bool {
-	return addr.IsLoopback() || addr.IsUnspecified() || addr.IsLinkLocalUnicast()
+	addr = addr.Unmap()
+	return addr.IsLoopback() || addr.IsUnspecified()
 }
 
 // dialResolver stands in for the connection to a name server. The other end of
