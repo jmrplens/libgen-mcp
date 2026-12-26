@@ -44,6 +44,7 @@ func run(w io.Writer, args []string) int {
 	fs := flag.NewFlagSet("probe", flag.ContinueOnError)
 	fs.SetOutput(w)
 	mirror := fs.String("mirror", "", "force a specific mirror base URL")
+	all := fs.Bool("all", false, "probe every candidate mirror's search and download routes and print its health")
 	if err := fs.Parse(args); err != nil {
 		return 1
 	}
@@ -59,13 +60,52 @@ func run(w io.Writer, args []string) int {
 	if *mirror != "" {
 		cfg.Mirror = *mirror
 	}
+	// probe is a one-shot diagnostic: a background mirror health loop would
+	// outlive the checks and contact every candidate the tool did not ask for.
+	cfg.MirrorProbeInterval = 0
 	mgr, err := newManager(cfg)
 	if err != nil {
 		fmt.Fprintln(w, "[FAIL] mirrors manager:", err)
 		return 1
 	}
 	client := libgen.New(mgr, cfg)
+	defer client.Close()
+	if *all {
+		return probeAll(ctx, w, client)
+	}
 	return probe(ctx, w, mgr, client)
+}
+
+// probeAll probes every candidate mirror once and prints one line per mirror,
+// returning 0 when at least one mirror is healthy and 1 otherwise.
+func probeAll(ctx context.Context, w io.Writer, client *libgen.Client) int {
+	results := client.ProbeMirrors(ctx)
+	if len(results) == 0 {
+		fmt.Fprintln(w, "[FAIL] no mirrors discovered")
+		return 1
+	}
+	healthy := 0
+	for _, r := range results {
+		state := "FAIL"
+		if r.Healthy {
+			state = "OK"
+			healthy++
+		}
+		download := "skipped"
+		if r.DownloadChecked {
+			download = fmt.Sprintf("ok=%v", r.DownloadOK)
+		}
+		line := fmt.Sprintf("[%s] mirror %s: search_ok=%v download=%s latency=%s",
+			state, r.Mirror, r.SearchOK, download, r.Latency.Round(time.Millisecond))
+		if r.Err != nil {
+			line += " error=" + r.Err.Error()
+		}
+		fmt.Fprintln(w, line)
+	}
+	if healthy == 0 {
+		return 1
+	}
+	return 0
 }
 
 // mirrorLister is the subset of the mirror manager the probe depends on.

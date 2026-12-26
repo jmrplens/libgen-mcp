@@ -85,6 +85,7 @@ func (c *Client) FetchToTemp(ctx context.Context, item Item, progress ...Progres
 // and the read root those files live under. It is for the end of the process;
 // a read after it fetches again into a new root. Safe to call more than once.
 func (c *Client) Close() {
+	c.stopMirrorProbe()
 	c.tempCache.purge()
 	c.readRoot.close()
 }

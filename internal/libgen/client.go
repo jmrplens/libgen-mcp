@@ -179,6 +179,16 @@ type Client struct {
 	mu       sync.Mutex           // protects cooldown
 	cooldown map[string]time.Time // mirror base → instant at which the cooldown expires
 
+	// health tracks mirror liveness from active probes and real requests so live
+	// mirrors are tried first and an all-dead sweep is bounded. probeInterval is
+	// LIBGEN_MCP_MIRROR_PROBE_INTERVAL (0 disables the background probe) and
+	// probeTimeout is the per-mirror probe budget (LIBGEN_MCP_TIMEOUT).
+	health        *mirrors.Health
+	probeInterval time.Duration
+	probeTimeout  time.Duration
+	probeMu       sync.Mutex
+	probeCancel   context.CancelFunc
+
 	// sourceMu guards sourceCooldown. It is deliberately separate from mu: that one
 	// guards the per-mirror cooldown, whose keys are mirror base URLs, and conflating
 	// the two key spaces would let a failing mirror influence which download sources
@@ -376,6 +386,9 @@ func New(m MirrorLister, cfg *config.Config, opts ...Option) *Client {
 		stallTimeout:     cfg.DownloadStallTimeout,
 		dlSem:            make(chan struct{}, maxConcurrent),
 		cooldown:         make(map[string]time.Time),
+		health:           mirrors.NewHealth(),
+		probeInterval:    cfg.MirrorProbeInterval,
+		probeTimeout:     cfg.Timeout,
 		sourceCooldown:   make(map[string]time.Time),
 		tempCache:        newTempCache(cfg.ReadCacheBytes, cfg.ReadCacheTTL),
 		// Unset reads as allowed, so a Config built directly — every test, both
@@ -422,6 +435,15 @@ func (c *Client) observeResources() {
 			return int64(len(c.sourceCooldown))
 		},
 		Capacity: func() int64 { return int64(len(c.sources)) },
+	})
+
+	// Mirror health: how many known candidates are healthy, how many are
+	// unhealthy, and the candidate list size. Each callback reads the same small
+	// table under its own lock.
+	mcpotel.ObserveMirrorHealth(mcpotel.MirrorHealthGauges{
+		Healthy:   func() int64 { h, _, _, _ := c.health.Counts(); return int64(h) },
+		Unhealthy: func() int64 { _, u, _, _ := c.health.Counts(); return int64(u) },
+		Capacity:  func() int64 { _, _, _, t := c.health.Counts(); return int64(t) },
 	})
 }
 
@@ -623,10 +645,19 @@ func (c *Client) EnabledISBNSources() []string {
 // ErrAllMirrorsFailed chaining the per-mirror errors. It returns the body and the
 // base URL that responded.
 func (c *Client) get(ctx context.Context, path string, q url.Values) (content []byte, baseURL string, resErr error) {
-	mirrorList := c.mirrors.Mirrors(ctx)
+	c.ensureMirrorProbeStarted()
+	rawList := c.mirrors.Mirrors(ctx)
+	mirrorList := c.health.Rank(rawList)
 	var errs []error
 	permFailed := make(map[string]bool) // mirrors with a permanent error: do not retry
 	attempts := max(c.retry, 1)
+	// When every candidate is known dead, one attempt against the most promising
+	// one bounds the call to a single timeout instead of walking the full list on
+	// every retry pass. A success promotes it back to healthy.
+	if c.health.AllUnhealthy(rawList) {
+		mirrorList = []string{c.health.Best(rawList)}
+		attempts = 1
+	}
 	sawTransient := false // was there any transient (connectivity) failure across the whole get?
 	for attempt := range attempts {
 		if attempt > 0 {
@@ -685,7 +716,13 @@ func (c *Client) sweep(ctx context.Context, mirrorList []string, path string, q 
 			return nil, "", true, false, werr
 		}
 		slog.Debug("mirror attempt", "mirror", m, "path", path)
+		started := time.Now()
 		b, transient, reqErr := c.doRequest(ctx, m, path, q)
+		latency := time.Since(started)
+		// A success or a permanent 4xx proves the host answered; only a transient
+		// failure says the mirror is not serving. This feeds the same health table
+		// the active probe uses, so a real request immediately reorders candidates.
+		c.recordMirrorRequest(m, reqErr == nil || !transient, latency, reqErr)
 		if reqErr == nil {
 			return b, m, true, false, nil
 		}

@@ -105,10 +105,36 @@ Candidate mirrors are supplied by a `Manager`:
 - A long-running server re-discovers once the in-memory list exceeds its 24-hour TTL, so it
   picks up mirror changes without a restart.
 
+### Mirror health probe
+
+A candidate's position in the list follows its measured liveness as well as its discovery
+order:
+
+- The background probe (enabled by default, `LIBGEN_MCP_MIRROR_PROBE_INTERVAL`, default
+  `10m`) asks each mirror's `/index.php` with a fixed search term and parses the answer with
+  the same parser `search` uses; it then checks `/ads.php` with an md5 from the returned page
+  so the download route is covered too. A timeout, 5xx/429, browser challenge or unparseable
+  layout marks the mirror unhealthy; a mirror that answers search but not the download route
+  is unhealthy as well. The probe budget is `LIBGEN_MCP_TIMEOUT` and every probe request goes
+  through the shared rate limiter.
+- One prompt pass runs at startup, then one mirror is refreshed per stagger step
+  (`interval / candidate count`), so steady-state traffic is spread across the interval
+  instead of arriving in a burst.
+- Candidates are ranked **healthy first, unknown next, unhealthy last**, preserving the
+  configured order within each group. `LIBGEN_MIRROR` therefore stays first among healthy
+  mirrors, and a live mirror is preferred over a dead preferred one.
+- Real requests feed the same health table: a success or a permanent 4xx (the host answered)
+  marks the mirror healthy; a transient failure marks it unhealthy; the next probe restores
+  it when it recovers.
+- When every candidate is known unhealthy, a page request tries one attempt against the most
+  promising candidate (most recent success, else the first) and returns `ErrAllMirrorsFailed`
+  if it fails, instead of sweeping the full list on every retry pass.
+
 ### Failover, retry, and cooldown
 
-For each page request the client sweeps the candidate mirrors, preferred first, and
-classifies every failure:
+For each page request the client sweeps the candidate mirrors in health-ranked order
+(healthy, then unknown, then unhealthy; configured order within each group) and classifies
+every failure:
 
 - **Transient** (network error, timeout, HTTP 5xx, or 429): the mirror is put in a
   **45-second cooldown** and the request is retried on the next pass, up to
