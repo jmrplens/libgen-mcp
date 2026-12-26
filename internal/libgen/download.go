@@ -816,15 +816,16 @@ func (c *Client) sniffStart(body *bufio.Reader, resume bool) string {
 
 // doGuarded sends req on the download client, which has no timeout of its own,
 // and bounds every wait for the host with the stall window: the wait for an
-// answer here, and each wait for bytes through the body it returns. It reports a
-// window that ran out as errStalled. A non-positive window sends the request
-// unguarded.
+// answer, and each wait for bytes of a body, whether it is the one returned here
+// or that of a redirect, which net/http reads before it follows the hop. It
+// reports a window that ran out as errStalled. A non-positive window sends the
+// request unguarded.
 //
 // The window is re-armed when a request goes looking for a connection and when it
 // gets one, and net/http does both again for every redirect it follows, so a
 // chain is cut only if one hop goes silent and never for being long. That is why
-// this is not http.Transport.ResponseHeaderTimeout: net/http reads the body of a
-// redirect before it follows it, and that setting does not cover the read.
+// this is not http.Transport.ResponseHeaderTimeout, which does not cover the body
+// of a redirect.
 func (c *Client) doGuarded(req *http.Request) (*http.Response, error) {
 	if c.stallTimeout <= 0 {
 		return c.dl.Do(req)
@@ -832,7 +833,7 @@ func (c *Client) doGuarded(req *http.Request) (*http.Response, error) {
 	ctx, cancel := context.WithCancelCause(req.Context())
 	guard := &stallGuard{timeout: c.stallTimeout, cancel: cancel, callerErr: req.Context().Err, asked: req.URL}
 	client := *c.dl
-	client.Transport = hopRecorder{guard: guard, next: c.dl.Transport}
+	client.Transport = hopTransport{guard: guard, next: c.dl.Transport}
 	guard.arm()
 	resp, err := client.Do(req.WithContext(httptrace.WithClientTrace(ctx, &httptrace.ClientTrace{
 		GetConn: func(string) { guard.arm() },
@@ -849,7 +850,7 @@ func (c *Client) doGuarded(req *http.Request) (*http.Response, error) {
 		cancel(nil)
 		return nil, guard.explain(err)
 	}
-	resp.Body = &stallBody{ReadCloser: resp.Body, guard: guard}
+	resp.Body = &finalBody{ReadCloser: resp.Body, release: cancel}
 	return resp, nil
 }
 
@@ -865,28 +866,36 @@ type stallGuard struct {
 	timer     *time.Timer
 	stalled   atomic.Bool
 	// asked is the URL of the last hop a request was sent to, whose host is the
-	// one being waited for. hopRecorder keeps it.
+	// one being waited for. hopTransport keeps it.
 	asked *url.URL
 }
 
-// hopRecorder is the transport of a guarded request. It notes which hop is being
-// asked, so that a stall is reported against the host that went silent.
+// hopTransport is the transport of a guarded request. It is where every hop
+// passes, so it is where the body of each one is put under the guard: the body of
+// a redirect is read and closed inside net/http and seen nowhere else.
 //
-// The *url.Error net/http returns cannot say that. When the window runs out
-// inside the body of a redirect, net/http goes on to the next hop with a context
-// that is already canceled and puts that hop's URL in the error. This records
-// only a request that can still be sent.
-type hopRecorder struct {
+// It also notes which hop is being asked, so that a stall is reported against the
+// host that went silent. The *url.Error net/http returns cannot say that. When
+// the window runs out inside the body of a redirect, net/http goes on to the next
+// hop with a context that is already canceled and puts that hop's URL in the
+// error. This records only a request that can still be sent.
+type hopTransport struct {
 	guard *stallGuard
 	next  http.RoundTripper
 }
 
-// RoundTrip records the hop and forwards the request.
-func (h hopRecorder) RoundTrip(req *http.Request) (*http.Response, error) {
+// RoundTrip records the hop, forwards the request and guards the body that
+// answers it.
+func (h hopTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 	if req.Context().Err() == nil {
 		h.guard.asked = req.URL
 	}
-	return h.next.RoundTrip(req)
+	resp, err := h.next.RoundTrip(req)
+	if err != nil {
+		return nil, err
+	}
+	resp.Body = &stallBody{ReadCloser: resp.Body, guard: h.guard}
+	return resp, nil
 }
 
 // arm starts the window, or starts it again from now.
@@ -932,10 +941,18 @@ func (b *stallBody) Read(p []byte) (int, error) {
 	return n, err
 }
 
+// finalBody is the body doGuarded returns. Closing it releases the request's
+// context, which closing the body of a redirect must not do: the hops after it are
+// sent under the same one.
+type finalBody struct {
+	io.ReadCloser
+	release context.CancelCauseFunc
+}
+
 // Close closes the body and releases the request's context.
-func (b *stallBody) Close() error {
+func (b *finalBody) Close() error {
 	err := b.ReadCloser.Close()
-	b.guard.cancel(nil)
+	b.release(nil)
 	return err
 }
 

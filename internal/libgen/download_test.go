@@ -2640,9 +2640,9 @@ func TestDownloadOutlivesRequestTimeout(t *testing.T) {
 
 // unansweredHosts are the ways a host can take a download request and leave it
 // open before the first byte of the file. None is a failure net/http reports:
-// the connection is up and nothing more arrives on it. The third is there
-// because net/http reads what a redirect carries before it follows the hop, and
-// it points at another host because that one is never asked.
+// the connection is up and nothing more arrives on it. The redirects are there
+// because net/http reads what one carries before it follows the hop, and they
+// point at another host because that one is never asked.
 var unansweredHosts = []struct {
 	name  string
 	serve func(w http.ResponseWriter)
@@ -2657,6 +2657,13 @@ var unansweredHosts = []struct {
 		w.Header().Set("Location", "http://localhost:9/elsewhere")
 		w.Header().Set("Content-Length", "10")
 		w.WriteHeader(http.StatusFound)
+		_ = http.NewResponseController(w).Flush()
+	}},
+	{name: "redirect whose body stops part way", serve: func(w http.ResponseWriter) {
+		w.Header().Set("Location", "http://localhost:9/elsewhere")
+		w.Header().Set("Content-Length", "10")
+		w.WriteHeader(http.StatusFound)
+		_, _ = io.WriteString(w, "moved")
 		_ = http.NewResponseController(w).Flush()
 	}},
 }
@@ -2920,6 +2927,52 @@ func TestDownloadSlowRedirectChainCompletes(t *testing.T) {
 	}
 	if elapsed := time.Since(started); elapsed <= window {
 		t.Fatalf("the chain took %v, which is inside the %v window: the test proves nothing", elapsed, window)
+	}
+	if res.SizeBytes != int64(len(payload)) {
+		t.Errorf("SizeBytes = %d, want %d", res.SizeBytes, len(payload))
+	}
+}
+
+// TestDownloadSlowRedirectBodyCompletes verifies that the body of a redirect is
+// held to the same rule as the file's: net/http reads it before it follows the
+// hop, and one that keeps arriving is followed although reading it takes longer
+// than the window.
+func TestDownloadSlowRedirectBodyCompletes(t *testing.T) {
+	const (
+		pieces = 5
+		window = 600 * time.Millisecond
+		gap    = window / 3
+	)
+	payload := []byte("%PDF-1.4 behind a slow redirect")
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/file" {
+			_, _ = w.Write(payload)
+			return
+		}
+		w.Header().Set("Location", "/file")
+		w.Header().Set("Content-Length", strconv.Itoa(pieces))
+		w.WriteHeader(http.StatusFound)
+		out := http.NewResponseController(w)
+		_ = out.Flush()
+		for range pieces {
+			time.Sleep(gap)
+			_, _ = io.WriteString(w, ".")
+			_ = out.Flush()
+		}
+	}))
+	defer srv.Close()
+
+	c := newTestClient(staticMirrors{})
+	c.stallTimeout = window
+	c.sources = []DownloadSource{stubSource{name: "slow", supports: true, resolved: Resolved{FileURL: srv.URL + "/get"}}}
+
+	started := time.Now()
+	res, err := c.DownloadItem(hangGuard(t), Item{MD5: testMD5}, t.TempDir(), "out.pdf")
+	if err != nil {
+		t.Fatalf("a redirect that keeps sending should be followed, error = %v", err)
+	}
+	if elapsed := time.Since(started); elapsed <= window {
+		t.Fatalf("the redirect took %v, which is inside the %v window: the test proves nothing", elapsed, window)
 	}
 	if res.SizeBytes != int64(len(payload)) {
 		t.Errorf("SizeBytes = %d, want %d", res.SizeBytes, len(payload))
