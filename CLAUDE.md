@@ -1003,6 +1003,8 @@ Fix a refusal by pinning what the test left on its default: `WithSources` or
 `Config.Sources`, a static mirror lister, `discovery.SetBasesForTest`. When the
 name itself is what the test is about, `netguardtest.AnswerLookups` answers it
 from memory. A new package with a client of its own gets the same `TestMain`.
+What the guard cannot see is an address given to something that dials for itself,
+as a telemetry exporter does: point that at a loopback port.
 
 ### A table of cases runs under `t.Run`
 
