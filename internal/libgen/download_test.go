@@ -1532,12 +1532,28 @@ func TestFetchFileAppliesHeadersAndRange(t *testing.T) {
 }
 
 // TestValidateFileResponsePeekError covers validateFileResponse's peek-error
-// branch: a body that fails on read (not EOF) surfaces as an error.
+// branch: a body that fails on read (not EOF) surfaces as an error, which is a
+// failed start only when nothing had arrived.
 func TestValidateFileResponsePeekError(t *testing.T) {
-	c := newTestClient(staticMirrors{})
-	resp := &http.Response{Header: http.Header{}, Body: io.NopCloser(errReader{})}
-	if _, _, err := c.validateFileResponse(resp, -1); err == nil {
-		t.Error("validateFileResponse should surface a body read error")
+	for _, tc := range []struct {
+		name        string
+		body        io.Reader
+		startFailed bool
+	}{
+		{name: "before any byte", body: errReader{}, startFailed: true},
+		{name: "after some bytes", body: io.MultiReader(strings.NewReader("%PDF-1.4"), errReader{})},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := newTestClient(staticMirrors{})
+			resp := &http.Response{Header: http.Header{}, Body: io.NopCloser(tc.body)}
+			_, _, err := c.validateFileResponse(resp, -1)
+			if err == nil {
+				t.Fatal("validateFileResponse should surface a body read error")
+			}
+			if got := errors.Is(err, errStartFailed); got != tc.startFailed {
+				t.Errorf("err = %v, tagged as a start failure = %v, want %v", err, got, tc.startFailed)
+			}
+		})
 	}
 }
 
@@ -2976,6 +2992,54 @@ func TestDownloadSlowRedirectBodyCompletes(t *testing.T) {
 	}
 	if res.SizeBytes != int64(len(payload)) {
 		t.Errorf("SizeBytes = %d, want %d", res.SizeBytes, len(payload))
+	}
+}
+
+// TestDownloadStallAfterTheFirstBytesHasBegun verifies that the first byte is
+// where a download begins, even when the host goes silent before there are enough
+// of them to recognize the file. The source is not asked again on the start-retry
+// schedule, which is what happens to a stall any later in the file, and the next
+// source, when there is one, still takes over.
+func TestDownloadStallAfterTheFirstBytesHasBegun(t *testing.T) {
+	payload := []byte("%PDF-1.4 the second source holds it")
+	cdn := fileCDN(t, payload, "")
+	defer cdn.Close()
+	good := stubSource{name: "good", supports: true, resolved: Resolved{FileURL: cdn.URL + "/file"}}
+
+	for _, tc := range []struct {
+		name string
+		next []DownloadSource
+	}{
+		{name: "nothing left to try"},
+		{name: "another source behind it", next: []DownloadSource{good}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			silent, hits := unansweredServer(t, func(w http.ResponseWriter) {
+				w.Header().Set("Content-Type", "application/octet-stream")
+				_, _ = io.WriteString(w, "%PDF-1.4 ")
+				_ = http.NewResponseController(w).Flush()
+			})
+			c := newTestClient(staticMirrors{})
+			c.stallTimeout = 100 * time.Millisecond
+			c.startRetryWaits = tinyWaits(2)
+			c.sources = append([]DownloadSource{
+				stubSource{name: "silent", supports: true, resolved: Resolved{FileURL: silent.URL + "/file"}},
+			}, tc.next...)
+
+			res, err := c.DownloadItem(hangGuard(t), Item{MD5: testMD5}, t.TempDir(), "out.pdf")
+			if got := hits.Load(); got != 1 {
+				t.Errorf("the host was asked %d times, want 1", got)
+			}
+			if tc.next != nil {
+				if err != nil || res.Source != "good" {
+					t.Errorf("DownloadItem() = %+v, %v, want the next source to serve the file", res, err)
+				}
+				return
+			}
+			if !errors.Is(err, errStalled) || errors.Is(err, errDownloadCouldNotStart) {
+				t.Errorf("err = %v, want errStalled and not errDownloadCouldNotStart", err)
+			}
+		})
 	}
 }
 

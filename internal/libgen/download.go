@@ -214,7 +214,8 @@ var errDownloadCouldNotStart = errors.New("download could not be started after t
 
 // errStalled is returned when a download receives nothing from its host for the
 // configured stall window. Before the first byte it is a start failure like any
-// other (see startErr); after it, the partial is kept so a later call can resume.
+// other (see startErr); after it, whatever is in the partial is kept so a later
+// call can resume.
 var errStalled = errors.New("download stalled: no bytes received within the stall timeout")
 
 // startErr wraps err as a start-phase failure (one the start-retry schedule
@@ -755,7 +756,8 @@ func (c *Client) streamResolved(ctx context.Context, src DownloadSource, req dow
 		totalLen = resumeFrom + resp.ContentLength
 	}
 	// validateFileResponse tags a no-first-byte response with errStartFailed
-	// (retryable); an HTML page or size-cap breach is returned unwrapped.
+	// (retryable); an HTML page, a size-cap breach or a body that failed after its
+	// first bytes is returned unwrapped.
 	body, original, err := c.validateFileResponse(resp, totalLen)
 	if err != nil {
 		return nil, err
@@ -1115,10 +1117,18 @@ func (c *Client) validateFileResponse(resp *http.Response, totalLen int64) (*buf
 	// the bytes in the bufio.Reader so io.Copy can read them again. A read error
 	// before any byte, or a 2xx that yields no bytes at all, is a "did not begin"
 	// failure the start-retry schedule should retry, so it is tagged accordingly.
+	// A read error after some of them is not: the download had begun, and it is
+	// treated as it would be a kilobyte later. Those bytes are dropped rather than
+	// kept in a partial, because too few of them to tell a file from an HTML page
+	// would let a later call resume the page as if it were the file.
 	body := bufio.NewReader(resp.Body)
 	head, err := body.Peek(512)
 	if err != nil && !errors.Is(err, io.EOF) {
-		return nil, "", startErr(fmt.Errorf("reading first bytes: %w", err))
+		err = fmt.Errorf("reading first bytes: %w", err)
+		if len(head) == 0 {
+			err = startErr(err)
+		}
+		return nil, "", err
 	}
 	if len(head) == 0 {
 		return nil, "", startErr(errors.New("response yielded no bytes"))
