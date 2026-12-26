@@ -980,13 +980,31 @@ exempt for a reason the rule cannot absorb:
   internal `<module>_test.go` already holds the plain name. Go allows one
   package per file name, so this qualifier is forced rather than chosen.
 - **a file declaring `TestMain` and nothing else**: a harness for the package,
-  with no module to be named after. Six packages here relax the netguard policy
-  once per binary so their `httptest` fixtures on loopback are reachable at all,
-  and folding that into some arbitrary `<module>_test.go` would hide a
+  with no module to be named after. The packages whose code goes out to the
+  network run their tests through `netguardtest.Run` there, most of them relaxing
+  the netguard policy too so their `httptest` fixtures on loopback are reachable
+  at all, and folding that into some arbitrary `<module>_test.go` would hide a
   package-wide decision inside a file about one thing.
 
 `test/e2e` is exempt as a tree — its files have no source modules to be named
 after — and so is everything `cmd/internal/testsource` prunes.
+
+### A unit test reaches nothing off this machine
+
+A test left on the default source chain or on a default API root asks somebody
+else's server, and it passes until that server does not answer: that is how
+`TestConcurrencyContextCancel` once held CI for ten minutes. A package whose code
+goes out to the network has a `TestMain` that runs its tests through
+`netguardtest.Run` (`internal/netguard/netguardtest`), which fails such a request
+or name lookup at once, prints `netguardtest: refused <host>`, and fails the
+binary even when every test passed.
+
+Fix a refusal by pinning what the test left on its default: `WithSources` or
+`Config.Sources`, a static mirror lister, `discovery.SetBasesForTest`. When the
+name itself is what the test is about, `netguardtest.AnswerLookups` answers it
+from memory. A new package with a client of its own gets the same `TestMain`.
+What the guard cannot see is an address given to something that dials for itself,
+as a telemetry exporter does: point that at a loopback port.
 
 ### A table of cases runs under `t.Run`
 

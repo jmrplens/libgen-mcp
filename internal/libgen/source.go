@@ -14,6 +14,7 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/jmrplens/libgen-mcp/v2/internal/config"
 	"github.com/jmrplens/libgen-mcp/v2/internal/netguard"
 )
 
@@ -46,9 +47,11 @@ func httpClientOr(c *http.Client) *http.Client {
 // fallback that allocated one per request would pool no connections at all.
 // Private destinations are refused, which is the safe default — a source that
 // legitimately needs them is one built from configuration, and that source has a
-// client of its own.
+// client of its own. Its timeout is the default a configured source's client
+// carries: with none, a host that takes the request and never answers would hold
+// the source until its caller gave up.
 var fallbackClient = sync.OnceValue(func() *http.Client {
-	return netguard.Client(0, false)
+	return netguard.Client(config.Defaults().Timeout, false)
 })
 
 // pdfProbeSniff is how many leading bytes of a candidate URL are read to confirm

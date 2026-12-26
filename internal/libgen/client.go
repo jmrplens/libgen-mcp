@@ -107,8 +107,9 @@ type Client struct {
 	// the chain every time that timeout is shortened. A non-positive value disables
 	// the bound (a Client built directly by a test).
 	resolveBudget time.Duration
-	// stallTimeout is the progress-resetting stall window while streaming: a
-	// transfer is aborted only when no bytes arrive within it, never for being
+	// stallTimeout is how long a download waits on a silent host, for its answer
+	// (each redirect hop has the whole window) and then for the next bytes of the
+	// file: it is aborted only when nothing arrives within it, never for being
 	// merely slow. A non-positive value disables the stall guard. Injectable so
 	// tests use tiny windows.
 	stallTimeout time.Duration
@@ -352,8 +353,9 @@ func New(m MirrorLister, cfg *config.Config, opts ...Option) *Client {
 		mirrors: m,
 		// Both clients screen their destinations (internal/netguard): every source in
 		// the chain fetches a URL some third party supplied, so the address a URL
-		// resolves to is not this server's to trust. dl carries no timeout — a
-		// streaming download's lifetime is its context's.
+		// resolves to is not this server's to trust. dl carries no timeout, because
+		// a download may take as long as it keeps moving; what bounds each wait
+		// for the host is stallTimeout, applied by doGuarded.
 		//
 		// They carry the operator-named set rather than a bare flag because one
 		// client serves both kinds of destination: the same c.dl fetches the
@@ -443,6 +445,17 @@ var annasMirrorsFor = func(cfg *config.Config) MirrorLister {
 		return fixedMirrors(mirrors.AnnasFamily.Fallback)
 	}
 	return m
+}
+
+// SetAnnasMirrorsForTest makes every client and tool registration built after the
+// call use m as the Anna's Archive mirror list, and returns a restore func. It is
+// a test-only seam for callers in other packages, mirroring
+// SetEnrichBasesForTest: without it, registering the tools reads the mirror cache
+// of whoever runs the test, and asks the public catalog page when there is none.
+func SetAnnasMirrorsForTest(m MirrorLister) (restore func()) {
+	previous := annasMirrorsFor
+	annasMirrorsFor = func(*config.Config) MirrorLister { return m }
+	return func() { annasMirrorsFor = previous }
 }
 
 // AnnasMirrorLister builds the Anna's Archive mirror lister, exported so the

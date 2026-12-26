@@ -144,18 +144,22 @@ Two mechanisms make downloads resilient without ever cutting a healthy transfer:
 - **Staged start-retries.** Getting a download to _begin_ — resolving a fresh URL, connecting,
   and pulling the first byte — is retried on a schedule (`LIBGEN_MCP_DOWNLOAD_START_RETRY_WAITS`,
   default `5s,5s,5s,10s,10s,10s,15s`: 8 attempts over ~60 s). A resolve error, connection error,
-  non-2xx status, or a 2xx response that yields no bytes is retried; each retry resolves afresh
+  a host that never answers, a non-2xx status, or a 2xx response that yields no bytes is
+  retried; each retry resolves afresh
   so an expired key is renewed. The moment bytes flow, start-retries stop and streaming begins.
   This wraps a _single_ source attempt — the multi-source chain still advances to the next
   source when one is exhausted. When every source fails to start, the download returns an
   actionable error (`errDownloadCouldNotStart`) guiding the caller to retry now, retry later, or
   ask the user.
-- **Progress-resetting stall timeout.** While streaming, a download is aborted only when **no**
-  bytes arrive within `LIBGEN_MCP_DOWNLOAD_STALL_TIMEOUT` (default 60 s). Every received byte
-  resets the window, so a slow-but-progressing transfer (20–50 kB/s is common) is never cut,
-  while a truly dead connection is dropped after the window with its `.part` kept for resume. It
-  is implemented as a read guard that cancels the transfer's context on stall — the per-request
-  `LIBGEN_MCP_TIMEOUT` is never applied to a stream. Caller (LLM) cancellation aborts promptly.
+- **Progress-resetting stall timeout.** A download is aborted only when **no** bytes arrive
+  within `LIBGEN_MCP_DOWNLOAD_STALL_TIMEOUT` (default 60 s). Every received byte resets the
+  window, so a slow-but-progressing transfer (20–50 kB/s is common) is never cut, while a truly
+  dead connection is dropped after the window with its `.part` kept for resume. The window also
+  covers the wait for the response, and each redirect hop gets a whole one: a host that takes
+  the request and never answers is a failed start, handled by the start-retries above and then
+  by the next source. It is implemented as a guard that cancels the request's context on
+  silence — the per-request `LIBGEN_MCP_TIMEOUT` is never applied to a stream. Caller (LLM)
+  cancellation aborts promptly.
 
 For a given item the pipeline:
 

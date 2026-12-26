@@ -5,9 +5,11 @@ import (
 	"testing"
 
 	"github.com/jmrplens/libgen-mcp/v2/internal/netguard"
+	"github.com/jmrplens/libgen-mcp/v2/internal/netguard/netguardtest"
 )
 
-// TestMain permits private destinations for this package's tests.
+// TestMain permits private destinations for this package's tests, and nothing
+// off this machine (see [netguardtest.Run]).
 //
 // Every fixture here is served by an httptest server, which listens on loopback —
 // the address family internal/netguard refuses, because a third party able to
@@ -21,7 +23,7 @@ import (
 // dials in internal/netguard.
 func TestMain(m *testing.M) {
 	restore := netguard.SetAllowPrivateForTest(true)
-	code := m.Run()
+	code := netguardtest.Run(m)
 	restore()
 	os.Exit(code)
 }

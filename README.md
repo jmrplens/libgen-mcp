@@ -314,12 +314,12 @@ by registering the tools and prompts for real and walking the tree, and
 | Download sources         |    21 |
 | Discovery providers      |    10 |
 | `LIBGEN_MCP_*` variables |    58 |
-| Go packages              |    55 |
-| Test files               |   291 |
+| Go packages              |    56 |
+| Test files               |   296 |
 
 | Test surface         | Files |
 | -------------------- | ----: |
-| unit (internal)      |   128 |
+| unit (internal)      |   133 |
 | unit (cmd)           |   105 |
 | HTTP end-to-end      |    34 |
 | stdio end-to-end     |    11 |

@@ -674,6 +674,9 @@ func TestZeroValueSourceDialsThroughTheGuard(t *testing.T) {
 	if client == http.DefaultClient {
 		t.Fatal("the fallback is http.DefaultClient, which has no address policy at all")
 	}
+	if want := config.Defaults().Timeout; client.Timeout != want {
+		t.Errorf("fallback timeout = %v, want %v; without one a host that never answers holds the source", client.Timeout, want)
+	}
 
 	req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, "http://169.254.169.254/latest/meta-data/", nil)
 	if err != nil {

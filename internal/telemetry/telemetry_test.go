@@ -3,6 +3,8 @@ package telemetry
 import (
 	"context"
 	"errors"
+	"net/netip"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -269,7 +271,8 @@ func startForSnapshot(t *testing.T, signals Signals) Snapshot {
 	// Shutdown honors the tighter caller deadline.
 	//
 	// The bound is necessary and not sufficient, which is why every endpoint
-	// below is an address and never a name. A gRPC exporter builds its
+	// below is an address and never a name, and it is one of this machine's
+	// because that flush dials it. A gRPC exporter builds its
 	// ClientConn eagerly, so the resolver starts looking the host up at
 	// Start, and grpc.ClientConn.Close waits for that watcher to finish
 	// while ignoring the context it was given: a name nothing resolves cost
@@ -281,7 +284,24 @@ func startForSnapshot(t *testing.T, signals Signals) Snapshot {
 		defer cancel()
 		_ = p.Shutdown(ctx)
 	})
-	return p.Snapshot()
+	snapshot := p.Snapshot()
+	for signal, endpoint := range snapshot.SignalEndpoints {
+		if !loopbackEndpoint(endpoint) {
+			t.Fatalf("the %s exporter dials %s, want a loopback address: netguardtest does not see an exporter's dial", signal, endpoint)
+		}
+	}
+	return snapshot
+}
+
+// loopbackEndpoint reports whether endpoint is a URL whose host is spelled as an
+// address of this machine.
+func loopbackEndpoint(endpoint string) bool {
+	u, err := url.Parse(endpoint)
+	if err != nil {
+		return false
+	}
+	addr, err := netip.ParseAddr(u.Hostname())
+	return err == nil && addr.IsLoopback()
 }
 
 // TestSnapshot_MetricsOnlyDeploymentIsNotDescribedByTraces is the regression.
@@ -292,14 +312,14 @@ func startForSnapshot(t *testing.T, signals Signals) Snapshot {
 // set here to a value nothing will use, which is precisely the shape that used
 // to be reported.
 //
-// The two endpoints are TEST-NET-1 addresses (RFC 5737), unreachable by
-// definition and distinct so the assertion below can say which one the
-// snapshot picked.
+// The two endpoints are loopback ports nothing listens on, since stopping flushes
+// to them, and distinct so the assertion below can say which one the snapshot
+// picked.
 func TestSnapshot_MetricsOnlyDeploymentIsNotDescribedByTraces(t *testing.T) {
 	t.Setenv("OTEL_EXPORTER_OTLP_TRACES_PROTOCOL", "http/protobuf")
 	t.Setenv("OTEL_EXPORTER_OTLP_METRICS_PROTOCOL", "grpc")
-	t.Setenv("OTEL_EXPORTER_OTLP_TRACES_ENDPOINT", "http://192.0.2.1:4318")
-	t.Setenv("OTEL_EXPORTER_OTLP_METRICS_ENDPOINT", "http://192.0.2.2:4317")
+	t.Setenv("OTEL_EXPORTER_OTLP_TRACES_ENDPOINT", "http://127.0.0.1:1")
+	t.Setenv("OTEL_EXPORTER_OTLP_METRICS_ENDPOINT", "http://127.0.0.1:2")
 
 	got := startForSnapshot(t, Signals{Metrics: true})
 
@@ -309,7 +329,7 @@ func TestSnapshot_MetricsOnlyDeploymentIsNotDescribedByTraces(t *testing.T) {
 	if got.Protocol != "grpc" {
 		t.Errorf("protocol = %q, want %q: one enabled signal agrees with itself", got.Protocol, "grpc")
 	}
-	if got.Endpoint != "http://192.0.2.2:4317" {
+	if got.Endpoint != "http://127.0.0.1:2" {
 		t.Errorf("endpoint = %q, want the metrics endpoint", got.Endpoint)
 	}
 	if got.SignalProtocols["metrics"] != "grpc" {
@@ -329,7 +349,7 @@ func TestSnapshot_MetricsOnlyDeploymentIsNotDescribedByTraces(t *testing.T) {
 func TestSnapshot_DisagreeingSignalsReportNoSummary(t *testing.T) {
 	t.Setenv("OTEL_EXPORTER_OTLP_TRACES_PROTOCOL", "http/protobuf")
 	t.Setenv("OTEL_EXPORTER_OTLP_METRICS_PROTOCOL", "grpc")
-	t.Setenv("OTEL_EXPORTER_OTLP_ENDPOINT", "http://192.0.2.3:4318")
+	t.Setenv("OTEL_EXPORTER_OTLP_ENDPOINT", "http://127.0.0.1:1")
 
 	got := startForSnapshot(t, Signals{Traces: true, Metrics: true})
 
@@ -341,7 +361,7 @@ func TestSnapshot_DisagreeingSignalsReportNoSummary(t *testing.T) {
 	}
 	// The endpoint comes from the shared variable, so that one does agree, and
 	// disagreement on one field must not blank the other.
-	if got.Endpoint != "http://192.0.2.3:4318" {
+	if got.Endpoint != "http://127.0.0.1:1" {
 		t.Errorf("endpoint = %q; both signals resolve the same one, so it has a summary", got.Endpoint)
 	}
 }
@@ -351,14 +371,14 @@ func TestSnapshot_DisagreeingSignalsReportNoSummary(t *testing.T) {
 // one collector.
 func TestSnapshot_AgreeingSignalsKeepTheSummary(t *testing.T) {
 	t.Setenv("OTEL_EXPORTER_OTLP_PROTOCOL", "grpc")
-	t.Setenv("OTEL_EXPORTER_OTLP_ENDPOINT", "http://192.0.2.4:4317")
+	t.Setenv("OTEL_EXPORTER_OTLP_ENDPOINT", "http://127.0.0.1:1")
 
 	got := startForSnapshot(t, AllSignals())
 
 	if got.Protocol != "grpc" {
 		t.Errorf("protocol = %q, want grpc for three signals that agree", got.Protocol)
 	}
-	if got.Endpoint != "http://192.0.2.4:4317" {
+	if got.Endpoint != "http://127.0.0.1:1" {
 		t.Errorf("endpoint = %q, want the shared one", got.Endpoint)
 	}
 	if len(got.SignalProtocols) != 3 {

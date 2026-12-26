@@ -21,6 +21,7 @@ import (
 	"github.com/jmrplens/libgen-mcp/v2/internal/config"
 	"github.com/jmrplens/libgen-mcp/v2/internal/mcpotel"
 	"github.com/jmrplens/libgen-mcp/v2/internal/netguard"
+	"github.com/jmrplens/libgen-mcp/v2/internal/netguard/netguardtest"
 )
 
 type staticMirrors []string
@@ -624,7 +625,9 @@ func TestClientsCarryTheOperatorNamedDestinations(t *testing.T) {
 	}
 
 	// The same address, from a deployment that configured no mirror at all, is
-	// the class the guard exists for and stays refused.
+	// the class the guard exists for and stays refused. Refusing it takes looking
+	// up the mirrors the server names for itself, all of them public.
+	netguardtest.AnswerLookups(t, netguardtest.Public)
 	anonymous := New(staticMirrors{srv.URL}, &config.Config{Timeout: 5 * time.Second})
 	resp, err := fetchThrough(t, anonymous.http, srv.URL)
 	if err == nil {
